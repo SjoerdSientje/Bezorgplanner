@@ -9,6 +9,10 @@ import {
   verifyMoneybirdWebhookSignature,
   type MoneybirdSalesInvoice,
 } from "@/lib/moneybird";
+import {
+  enqueueWinkelverkoopSurveyFromInvoice,
+  isWinkelverkoopSurveySendAction,
+} from "@/lib/winkelverkoop-survey";
 
 export const dynamic = "force-dynamic";
 
@@ -105,8 +109,9 @@ export async function POST(request: NextRequest) {
 
     const wantsDeduct = shouldDeductForAction(action, invoice, payload.state);
     const wantsMarkPaid = shouldMarkPaidForAction(action);
+    const wantsSurvey = isWinkelverkoopSurveySendAction(action);
 
-    if (!wantsDeduct && !wantsMarkPaid) {
+    if (!wantsDeduct && !wantsMarkPaid && !wantsSurvey) {
       return NextResponse.json({
         ok: true,
         skipped: "action_not_relevant",
@@ -116,7 +121,10 @@ export async function POST(request: NextRequest) {
     }
 
     // Webhook-entity mist soms details/reference → full invoice uit API.
-    if ((!invoice?.details?.length || !invoice?.reference || wantsMarkPaid) && entityId) {
+    if (
+      (!invoice?.details?.length || !invoice?.reference || wantsMarkPaid || wantsSurvey) &&
+      entityId
+    ) {
       try {
         const full = await fetchSalesInvoiceById(entityId);
         if (full) invoice = full;
@@ -134,8 +142,9 @@ export async function POST(request: NextRequest) {
     const doMarkPaid =
       wantsMarkPaid &&
       (!invoice.state || isPaidState(invoice.state));
+    const doSurvey = wantsSurvey;
 
-    if (!doDeduct && !doMarkPaid) {
+    if (!doDeduct && !doMarkPaid && !doSurvey) {
       return NextResponse.json({
         ok: true,
         skipped: "action_not_relevant_after_fetch",
@@ -197,6 +206,26 @@ export async function POST(request: NextRequest) {
       }
     }
 
+    let surveyResult: Awaited<
+      ReturnType<typeof enqueueWinkelverkoopSurveyFromInvoice>
+    > | null = null;
+    if (doSurvey) {
+      try {
+        surveyResult = await enqueueWinkelverkoopSurveyFromInvoice(
+          supabase,
+          invoice,
+          { action }
+        );
+      } catch (surveyErr) {
+        console.error("[webhooks/moneybird] winkelverkoop survey:", surveyErr);
+        surveyResult = {
+          enqueued: false,
+          skipped:
+            surveyErr instanceof Error ? surveyErr.message : "survey_error",
+        };
+      }
+    }
+
     return NextResponse.json({
       ok: true,
       deducted,
@@ -218,6 +247,7 @@ export async function POST(request: NextRequest) {
             error: molliePayment.error ?? null,
           }
         : null,
+      winkelverkoopSurvey: surveyResult,
       invoiceId: String(invoice.id),
       action: action || null,
     });

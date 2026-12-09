@@ -8,6 +8,7 @@ const PUBLIC_PREFIXES = [
   "/login",
   "/reset-wachtwoord",
   "/scan",
+  "/enquete",
   "/systeem/mp-schakelaar-7q3fk9z",
 ];
 

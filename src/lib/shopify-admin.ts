@@ -1066,3 +1066,130 @@ export async function markShopifyOrderAsPaid(
     };
   }
 }
+
+/** Bekend product-id Onderhoudspakket Bronze (override via SHOPIFY_BRONZE_PRODUCT_ID). */
+const DEFAULT_BRONZE_PRODUCT_ID = 9015822319883;
+
+function bronzePackageProductGid(): string {
+  const fromEnv = String(process.env.SHOPIFY_BRONZE_PRODUCT_ID ?? "").trim();
+  const id = /^\d+$/.test(fromEnv) ? fromEnv : String(DEFAULT_BRONZE_PRODUCT_ID);
+  return `gid://shopify/Product/${id}`;
+}
+
+/**
+ * Maakt een eenmalige Shopify-kortingscode: 100% korting op Onderhoudspakket Bronze.
+ * Vereist app-scope `write_discounts`.
+ */
+export async function createBronzePackageDiscountCode(input: {
+  code: string;
+  endsAt: Date | string;
+  title?: string;
+}): Promise<{ ok: true; discountGid: string } | { ok: false; error: string }> {
+  if (!isShopifyAdminConfigured()) {
+    return { ok: false, error: "Shopify Admin API niet geconfigureerd" };
+  }
+
+  const code = String(input.code ?? "").trim().toUpperCase();
+  if (!code) return { ok: false, error: "Lege kortingscode" };
+
+  const endsAt =
+    typeof input.endsAt === "string"
+      ? input.endsAt
+      : input.endsAt.toISOString();
+  const startsAt = new Date().toISOString();
+  const title =
+    String(input.title ?? "").trim() ||
+    `Winkelenquête Bronzen Pakket (${code})`;
+  const productGid = bronzePackageProductGid();
+
+  const mutation = `
+    mutation CreateBronzeDiscount($basicCodeDiscount: DiscountCodeBasicInput!) {
+      discountCodeBasicCreate(basicCodeDiscount: $basicCodeDiscount) {
+        codeDiscountNode { id }
+        userErrors { field message code }
+      }
+    }
+  `;
+
+  const basicCodeDiscount = {
+    title,
+    code,
+    startsAt,
+    endsAt,
+    usageLimit: 1,
+    appliesOncePerCustomer: true,
+    customerSelection: { all: true },
+    customerGets: {
+      value: { percentage: 1.0 },
+      items: {
+        products: {
+          productsToAdd: [productGid],
+        },
+      },
+    },
+  };
+
+  try {
+    const data = await shopifyAdminGraphql<{
+      discountCodeBasicCreate?: {
+        codeDiscountNode?: { id?: string | null } | null;
+        userErrors?: Array<{
+          field?: string[] | null;
+          message?: string | null;
+          code?: string | null;
+        }>;
+      };
+    }>(mutation, { basicCodeDiscount });
+
+    const payload = data.discountCodeBasicCreate;
+    const errors = payload?.userErrors ?? [];
+    if (errors.length > 0) {
+      // Nieuwere API's willen `context` i.p.v. `customerSelection`.
+      const msg = errors.map((e) => e.message ?? "").join("; ");
+      if (/context|customerSelection|customer selection/i.test(msg)) {
+        const retryDiscount = {
+          title,
+          code,
+          startsAt,
+          endsAt,
+          usageLimit: 1,
+          appliesOncePerCustomer: true,
+          context: { all: "ALL" as const },
+          customerGets: basicCodeDiscount.customerGets,
+        };
+        const retry = await shopifyAdminGraphql<{
+          discountCodeBasicCreate?: {
+            codeDiscountNode?: { id?: string | null } | null;
+            userErrors?: Array<{ message?: string | null }>;
+          };
+        }>(mutation, { basicCodeDiscount: retryDiscount });
+        const retryErrors = retry.discountCodeBasicCreate?.userErrors ?? [];
+        if (retryErrors.length > 0) {
+          return {
+            ok: false,
+            error: retryErrors.map((e) => e.message ?? "").filter(Boolean).join("; ") ||
+              "discountCodeBasicCreate userErrors",
+          };
+        }
+        const gid = String(retry.discountCodeBasicCreate?.codeDiscountNode?.id ?? "").trim();
+        if (!gid) return { ok: false, error: "Geen discount-id terug van Shopify" };
+        return { ok: true, discountGid: gid };
+      }
+      return { ok: false, error: msg || "discountCodeBasicCreate userErrors" };
+    }
+
+    const gid = String(payload?.codeDiscountNode?.id ?? "").trim();
+    if (!gid) return { ok: false, error: "Geen discount-id terug van Shopify" };
+    return { ok: true, discountGid: gid };
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    if (/access|scope|permission|forbidden|401|403/i.test(message)) {
+      return {
+        ok: false,
+        error:
+          "Shopify-app mist scope write_discounts. Voeg die toe in Dev Dashboard en herinstalleer de app.",
+      };
+    }
+    return { ok: false, error: message };
+  }
+}

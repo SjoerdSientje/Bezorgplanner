@@ -17,6 +17,8 @@ function isPublicPath(pathname: string): boolean {
     isLoginPublicPath(pathname) ||
     pathname === "/scan" ||
     pathname.startsWith("/scan/") ||
+    pathname === "/enquete" ||
+    pathname.startsWith("/enquete/") ||
     pathname === MP_NOODSCHAKELAAR_PATH
   );
 }

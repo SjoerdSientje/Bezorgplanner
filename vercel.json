@@ -3,6 +3,10 @@
     {
       "path": "/api/cron/inventory-levertijd",
       "schedule": "0 5 * * *"
+    },
+    {
+      "path": "/api/cron/winkelverkoop-survey",
+      "schedule": "* * * * *"
     }
   ]
 }
