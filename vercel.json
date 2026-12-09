@@ -7,6 +7,10 @@
     {
       "path": "/api/cron/winkelverkoop-survey",
       "schedule": "* * * * *"
+    },
+    {
+      "path": "/api/cron/moneybird-paid-sync",
+      "schedule": "*/15 * * * *"
     }
   ]
 }

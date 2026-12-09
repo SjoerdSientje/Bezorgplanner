@@ -65,8 +65,14 @@ function shouldDeductForAction(
   return false;
 }
 
-function shouldMarkPaidForAction(action: string): boolean {
-  return PAID_ACTIONS.has(action);
+function shouldMarkPaidForAction(
+  action: string,
+  invoice?: MoneybirdSalesInvoice | null,
+  payloadState?: string
+): boolean {
+  if (PAID_ACTIONS.has(action)) return true;
+  // Defensief: als payload/entity al paid is bij een ander event (gemiste paid-event).
+  return isPaidState(payloadState) || isPaidState(invoice?.state);
 }
 
 export async function GET() {
@@ -108,7 +114,7 @@ export async function POST(request: NextRequest) {
     }
 
     const wantsDeduct = shouldDeductForAction(action, invoice, payload.state);
-    const wantsMarkPaid = shouldMarkPaidForAction(action);
+    const wantsMarkPaid = shouldMarkPaidForAction(action, invoice, payload.state);
     const wantsSurvey = isWinkelverkoopSurveySendAction(action);
 
     if (!wantsDeduct && !wantsMarkPaid && !wantsSurvey) {
@@ -138,13 +144,14 @@ export async function POST(request: NextRequest) {
     }
 
     const doDeduct = shouldDeductForAction(action, invoice, payload.state);
-    // Alleen expliciet paid-event; state moet paid zijn (of ontbreken na incomplete payload).
+    // Na fetch: alleen markeren als factuur echt paid is.
     const doMarkPaid =
-      wantsMarkPaid &&
-      (!invoice.state || isPaidState(invoice.state));
+      wantsMarkPaid && (!invoice.state || isPaidState(invoice.state));
+    // Ook bij voorraad/send-events: als factuur ondertussen paid is, BP bijwerken.
+    const doMarkPaidDefensive = isPaidState(invoice.state);
     const doSurvey = wantsSurvey;
 
-    if (!doDeduct && !doMarkPaid && !doSurvey) {
+    if (!doDeduct && !doMarkPaid && !doMarkPaidDefensive && !doSurvey) {
       return NextResponse.json({
         ok: true,
         skipped: "action_not_relevant_after_fetch",
@@ -174,7 +181,7 @@ export async function POST(request: NextRequest) {
     let paidResult: Awaited<
       ReturnType<typeof markOrdersPaidFromMoneybirdShopifyInvoice>
     > | null = null;
-    if (doMarkPaid) {
+    if (doMarkPaid || doMarkPaidDefensive) {
       try {
         paidResult = await markOrdersPaidFromMoneybirdShopifyInvoice(
           supabase,

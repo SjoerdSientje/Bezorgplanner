@@ -14,7 +14,16 @@ const s = StyleSheet.create({
   letOpTekst: { marginBottom: 14, lineHeight: 1.45, textAlign: "center" },
   sectLabel: { fontFamily: "Helvetica-Bold", marginBottom: 6, textAlign: "center" },
   bullet: { marginBottom: 5, textAlign: "center", lineHeight: 1.4 },
-  dataBlok: { marginTop: 30, lineHeight: 1.85, textAlign: "center" },
+  bulletSub: {
+    marginTop: -2,
+    marginBottom: 7,
+    paddingHorizontal: 18,
+    textAlign: "center",
+    lineHeight: 1.35,
+    fontSize: 9,
+    color: "#444",
+  },
+  dataBlok: { marginTop: 24, lineHeight: 1.85, textAlign: "center" },
   dataRij: { marginBottom: 4, textAlign: "center", fontFamily: "Helvetica-Bold", fontSize: 11 },
 });
 
@@ -60,6 +69,9 @@ function Doc({ d }: { d: GarantiePdfData }) {
         <Text style={s.sectLabel}>Wat houdt onze garantie in?</Text>
         <Text style={s.bullet}>- U kunt met uw Fatbike altijd langskomen bij onze winkel-werkplaats. Wij herstellen het probleem dan kosteloos voor u.</Text>
         <Text style={s.bullet}>- Woont u niet in de buurt? Dan kunnen wij de benodigde onderdelen naar u opsturen.</Text>
+        <Text style={s.bulletSub}>
+          mits wij op afstand kunnen vaststellen wat het defect is en welk onderdeel nodig is om dit defect te verhelpen.
+        </Text>
         <Text style={s.bullet}>- U kunt ook gebruikmaken van onze Haal & Breng-service of Reparatie aan Huis-service. Hieraan zijn uitsluitend de voorrijkosten verbonden.</Text>
 
         {/* Klantgegevens */}

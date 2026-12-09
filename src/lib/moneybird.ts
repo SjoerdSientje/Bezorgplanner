@@ -2027,6 +2027,28 @@ export async function syncSalesInvoiceFromShopifyOrder(
         );
       }
     }
+    // Factuur al betaald in Moneybird → BP-order (nog open) op betaald zetten.
+    if (inv?.id && String(inv.state ?? "").toLowerCase() === "paid") {
+      try {
+        const paid = await markOrdersPaidFromMoneybirdShopifyInvoice(
+          supabase,
+          inv
+        );
+        if (paid.shopifyMarked || paid.updated > 0) {
+          console.info(
+            "[moneybird] MB-paid → Shopify/BP nagekomen bij sync",
+            paid.shopifyOrderId,
+            `shopifyMarked=${paid.shopifyMarked}`,
+            `bpUpdated=${paid.updated}`
+          );
+        }
+      } catch (paidErr) {
+        console.error(
+          "[moneybird] betaald-sync na factuur mislukt:",
+          paidErr instanceof Error ? paidErr.message : paidErr
+        );
+      }
+    }
   } catch (invErr) {
     console.error(
       "[moneybird] voorraad-sync na factuur mislukt:",
@@ -3634,8 +3656,124 @@ export async function deleteReparatieSalesInvoice(params: {
 }
 
 /**
- * Moneybird-hoofdfactuur betaald → Shopify-order + ritjes-rijen als betaald markeren.
- * Hoofdfactuur via `shopify:{id}` of Klarna/PAY. payment-id (+ lock). Geen add/credit.
+ * Sync BP betaald/al_betaald/te_betalen vanuit een Shopify-orderpayload.
+ * Enige bron voor die velden na Moneybird-betaling (niet MB-totalen).
+ */
+async function syncBezorgplannerPaymentFieldsFromShopifyOrder(
+  supabase: SupabaseClient,
+  shopifyOrderId: string,
+  order: ShopifyOrder
+): Promise<number> {
+  const payments = shopifyOrderPaymentAmounts(order);
+  const { data: rows, error } = await supabase
+    .from("orders")
+    .select("id, betaald, al_betaald, te_betalen")
+    .eq("source", "shopify")
+    .eq("order_id", shopifyOrderId);
+
+  if (error) {
+    throw new Error(`Orders ophalen mislukt: ${error.message}`);
+  }
+
+  let updated = 0;
+  for (const row of rows ?? []) {
+    const same =
+      Boolean(row.betaald) === payments.betaald &&
+      Math.abs(Number(row.al_betaald ?? 0) - payments.alBetaald) < 0.01 &&
+      Math.abs(Number(row.te_betalen ?? 0) - payments.teBetalen) < 0.01;
+    if (same) continue;
+
+    const { error: updErr } = await supabase
+      .from("orders")
+      .update({
+        betaald: payments.betaald,
+        al_betaald: payments.alBetaald,
+        te_betalen: payments.teBetalen,
+        bestelling_totaal_prijs: payments.totaal,
+      })
+      .eq("id", row.id);
+    if (updErr) {
+      console.error(
+        "[moneybird] BP betaling vanuit Shopify sync mislukt",
+        row.id,
+        updErr.message
+      );
+      continue;
+    }
+    updated += 1;
+  }
+  return updated;
+}
+
+/**
+ * Onbetaalde Shopify-orders in BP waarvan de Moneybird-hoofdfactuur al `paid` is:
+ * Shopify markAsPaid → BP volgt betaling uit Shopify.
+ * Vangt gemiste Moneybird paid-webhooks op (cron).
+ */
+export async function reconcileUnpaidShopifyOrdersWithMoneybirdPaid(
+  supabase: SupabaseClient,
+  opts?: { limit?: number }
+): Promise<{ checked: number; updated: number; shopifyMarked: number; errors: number }> {
+  const limit = Math.min(Math.max(opts?.limit ?? 40, 1), 100);
+  const { data: unpaid, error } = await supabase
+    .from("orders")
+    .select("id, order_id, order_nummer, te_betalen, betaald")
+    .eq("source", "shopify")
+    .or("betaald.eq.false,te_betalen.gt.0")
+    .order("created_at", { ascending: false })
+    .limit(limit);
+
+  if (error) {
+    throw new Error(`Unpaid orders ophalen mislukt: ${error.message}`);
+  }
+
+  let checked = 0;
+  let updated = 0;
+  let shopifyMarked = 0;
+  let errors = 0;
+  const seen = new Set<string>();
+
+  for (const row of unpaid ?? []) {
+    const shopifyOrderId = String(row.order_id ?? "").trim();
+    if (!shopifyOrderId || seen.has(shopifyOrderId)) continue;
+    seen.add(shopifyOrderId);
+    checked += 1;
+
+    try {
+      const invoice = await findShopifyMainInvoice(shopifyOrderId, supabase);
+      if (!invoice?.id) continue;
+      const full = (await fetchSalesInvoiceById(invoice.id)) ?? invoice;
+      if (String(full.state ?? "").toLowerCase() !== "paid") continue;
+
+      const result = await markOrdersPaidFromMoneybirdShopifyInvoice(
+        supabase,
+        full
+      );
+      if (result.shopifyMarked) shopifyMarked += 1;
+      if (result.updated > 0) {
+        updated += result.updated;
+        console.info(
+          "[moneybird] reconcile MB-paid → Shopify → BP",
+          row.order_nummer ?? shopifyOrderId,
+          full.invoice_id ?? full.id
+        );
+      }
+    } catch (err) {
+      errors += 1;
+      console.error(
+        "[moneybird] reconcile unpaid failed",
+        shopifyOrderId,
+        err instanceof Error ? err.message : err
+      );
+    }
+  }
+
+  return { checked, updated, shopifyMarked, errors };
+}
+
+/**
+ * Moneybird-hoofdfactuur betaald → Shopify markAsPaid → BP-betaling vanuit Shopify.
+ * BP schrijft betaald/al_betaald/te_betalen niet vanuit MB-bedragen; alleen Shopify.
  */
 export async function markOrdersPaidFromMoneybirdShopifyInvoice(
   supabase: SupabaseClient,
@@ -3670,45 +3808,7 @@ export async function markOrdersPaidFromMoneybirdShopifyInvoice(
     };
   }
 
-  const { data: rows, error: readErr } = await supabase
-    .from("orders")
-    .select("id, bestelling_totaal_prijs, al_betaald, te_betalen, betaald")
-    .eq("source", "shopify")
-    .eq("order_id", shopifyOrderId);
-
-  if (readErr) {
-    throw new Error(`Orders ophalen mislukt: ${readErr.message}`);
-  }
-
-  let updated = 0;
-  for (const row of rows ?? []) {
-    const totaal = Number(row.bestelling_totaal_prijs) || 0;
-    const teBetalen = Number(row.te_betalen);
-    const alreadyPaid =
-      Boolean(row.betaald) &&
-      (Number.isFinite(teBetalen) ? teBetalen < 0.01 : true);
-    if (alreadyPaid && Math.abs(Number(row.al_betaald) - totaal) < 0.01) {
-      continue;
-    }
-    const { error: updErr } = await supabase
-      .from("orders")
-      .update({
-        betaald: true,
-        al_betaald: totaal,
-        te_betalen: 0,
-      })
-      .eq("id", row.id);
-    if (updErr) {
-      console.error(
-        "[moneybird] order betaald markeren mislukt",
-        row.id,
-        updErr.message
-      );
-      continue;
-    }
-    updated += 1;
-  }
-
+  // 1) Eerst Shopify — orders/updated webhook werkt BP bij vanuit Shopify.
   const shopifyResult = await markShopifyOrderAsPaid(shopifyOrderId);
   if (!shopifyResult.ok && shopifyResult.error) {
     console.error(
@@ -3718,16 +3818,37 @@ export async function markOrdersPaidFromMoneybirdShopifyInvoice(
     );
   } else if (shopifyResult.ok) {
     console.info(
-      "[moneybird] Shopify-order als betaald gemarkeerd",
+      "[moneybird] Shopify-order als betaald gemarkeerd (na MB-factuur)",
       shopifyOrderId,
       shopifyResult.skipped ?? ""
     );
   }
 
+  // 2) Direct BP sync vanuit Shopify (niet wachten op webhook; zelfde bron).
+  let updated = 0;
+  try {
+    const { fetchShopifyOrderById } = await import("@/lib/shopify-admin");
+    const shopifyOrder = await fetchShopifyOrderById(shopifyOrderId);
+    if (shopifyOrder) {
+      updated = await syncBezorgplannerPaymentFieldsFromShopifyOrder(
+        supabase,
+        shopifyOrderId,
+        shopifyOrder
+      );
+    }
+  } catch (syncErr) {
+    console.error(
+      "[moneybird] BP betaling sync vanuit Shopify mislukt (webhook kan alsnog)",
+      shopifyOrderId,
+      syncErr instanceof Error ? syncErr.message : syncErr
+    );
+  }
+
   console.info(
-    "[moneybird] ritjes betaald na Moneybird-factuur",
+    "[moneybird] MB paid → Shopify → BP",
     shopifyOrderId,
-    `updated=${updated}`,
+    `shopifyMarked=${Boolean(shopifyResult.ok)}`,
+    `bpUpdated=${updated}`,
     invoice.id
   );
 
@@ -3735,7 +3856,12 @@ export async function markOrdersPaidFromMoneybirdShopifyInvoice(
     updated,
     shopifyOrderId,
     shopifyMarked: Boolean(shopifyResult.ok),
-    skipped: updated === 0 && shopifyResult.skipped ? shopifyResult.skipped : undefined,
+    skipped:
+      !shopifyResult.ok && shopifyResult.skipped
+        ? shopifyResult.skipped
+        : updated === 0 && shopifyResult.skipped
+          ? shopifyResult.skipped
+          : undefined,
     shopifyError: shopifyResult.error,
   };
 }

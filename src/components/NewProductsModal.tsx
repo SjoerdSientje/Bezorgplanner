@@ -1,10 +1,11 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import type {
   InventoryPendingProductRow,
   PendingAiSuggestion,
 } from "@/lib/inventory-pending";
+import { matchesSearchQuery } from "@/lib/search-match";
 
 type Props = {
   open: boolean;
@@ -34,12 +35,35 @@ function suggestionLabel(s: PendingAiSuggestion | null): string {
   return `Nieuwe regel: ${s.suggestedTitle ?? "—"}`;
 }
 
+function matchesPendingProductSearch(
+  row: InventoryPendingProductRow,
+  query: string
+): boolean {
+  const q = query.trim();
+  if (!q) return true;
+  const suggestion = row.ai_suggestion;
+  const suggestionText =
+    suggestion?.type === "link_existing"
+      ? `${suggestion.inventoryProductTitle ?? ""} ${suggestion.inventoryProductId ?? ""}`
+      : suggestion?.suggestedTitle ?? "";
+  const hay = [
+    row.title,
+    CATEGORY_LABEL[row.category] ?? row.category,
+    ...(row.collection_handles ?? []),
+    suggestionText,
+    suggestion?.rationale ?? "",
+    String(row.shopify_product_id ?? ""),
+  ].join(" ");
+  return matchesSearchQuery(hay, q);
+}
+
 export default function NewProductsModal({ open, onClose, onChanged }: Props) {
   const [products, setProducts] = useState<InventoryPendingProductRow[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [listSearch, setListSearch] = useState("");
 
   const [stockById, setStockById] = useState<Record<string, string>>({});
   const [ignoreId, setIgnoreId] = useState<string | null>(null);
@@ -50,6 +74,11 @@ export default function NewProductsModal({ open, onClose, onChanged }: Props) {
   const [linkHits, setLinkHits] = useState<LocalSearchHit[]>([]);
   const [linkSelected, setLinkSelected] = useState<LocalSearchHit | null>(null);
   const [linkSearching, setLinkSearching] = useState(false);
+
+  const filteredProducts = useMemo(
+    () => products.filter((row) => matchesPendingProductSearch(row, listSearch)),
+    [products, listSearch]
+  );
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -76,6 +105,7 @@ export default function NewProductsModal({ open, onClose, onChanged }: Props) {
     setLinkSelected(null);
     setLinkHits([]);
     setLinkQuery("");
+    setListSearch("");
     load();
   }, [open, load]);
 
@@ -250,13 +280,38 @@ export default function NewProductsModal({ open, onClose, onChanged }: Props) {
           {message && <p className="mb-3 text-sm text-green-700">{message}</p>}
           {error && <p className="mb-3 text-sm text-red-600">{error}</p>}
 
+          {!loading && products.length > 0 && (
+            <div className="mb-3">
+              <label className="sr-only" htmlFor="new-products-search">
+                Zoeken in nieuwe producten
+              </label>
+              <input
+                id="new-products-search"
+                type="search"
+                value={listSearch}
+                onChange={(e) => setListSearch(e.target.value)}
+                placeholder="Zoek op titel, categorie, collectie…"
+                className="w-full rounded-lg border border-stone-300 bg-white px-3 py-2 text-sm focus:border-koopje-orange focus:outline-none focus:ring-1 focus:ring-koopje-orange/40"
+              />
+              {listSearch.trim() ? (
+                <p className="mt-1.5 text-xs text-stone-500">
+                  {filteredProducts.length} van {products.length} producten
+                </p>
+              ) : null}
+            </div>
+          )}
+
           {loading ? (
             <p className="text-sm text-stone-500">Laden…</p>
           ) : products.length === 0 ? (
             <p className="text-sm text-stone-500">Geen nieuwe producten in de wachtrij.</p>
+          ) : filteredProducts.length === 0 ? (
+            <p className="text-sm text-stone-500">
+              Geen producten gevonden voor deze zoekopdracht.
+            </p>
           ) : (
             <ul className="space-y-3">
-              {products.map((row) => {
+              {filteredProducts.map((row) => {
                 const suggestion = row.ai_suggestion;
                 const needsStock = !suggestion || suggestion.type === "new_rule";
                 const isIgnoring = ignoreId === row.id;
