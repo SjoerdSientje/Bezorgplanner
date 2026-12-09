@@ -791,21 +791,23 @@ export default function OphaalOrdersPage() {
                           </span>
                         )}
                       </button>
-                      <div className="flex shrink-0 flex-wrap gap-2">
-                        <button
-                          type="button"
-                          onClick={() => setGegevensOrder(o)}
-                          className="rounded-lg border border-koopje-black/20 px-3 py-1.5 text-sm text-koopje-black hover:border-koopje-orange"
-                        >
-                          Gegevens
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => void openOrder(o.id)}
-                          className="rounded-lg bg-koopje-orange px-3 py-1.5 text-sm font-medium text-white hover:bg-koopje-orange/90"
-                        >
-                          Vervolg
-                        </button>
+                      <div className="flex shrink-0 flex-col items-stretch gap-2 sm:items-end">
+                        <div className="flex flex-wrap gap-2 sm:justify-end">
+                          <button
+                            type="button"
+                            onClick={() => setGegevensOrder(o)}
+                            className="rounded-lg border border-koopje-black/20 px-3 py-1.5 text-sm text-koopje-black hover:border-koopje-orange"
+                          >
+                            Gegevens
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void openOrder(o.id)}
+                            className="rounded-lg bg-koopje-orange px-3 py-1.5 text-sm font-medium text-white hover:bg-koopje-orange/90"
+                          >
+                            Vervolg
+                          </button>
+                        </div>
                         <button
                           type="button"
                           onClick={() => void openOrder(o.id, "zonder_vervolg")}
