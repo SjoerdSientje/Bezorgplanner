@@ -264,7 +264,10 @@ export default function OphaalOrdersPage() {
       .catch(() => setStandaard([]));
   }, [loadList]);
 
-  async function openOrder(id: string) {
+  async function openOrder(
+    id: string,
+    nextMode: Extract<Mode, "keuze" | "zonder_vervolg"> = "keuze"
+  ) {
     setError(null);
     setSuccessMsg(null);
     const res = await fetch(`/api/reparaties/ophaal-orders/${id}`, {
@@ -300,7 +303,8 @@ export default function OphaalOrdersPage() {
     const mee = parseOphalenMeegenomenJson(o.ophalen_meegenomen_json);
     setMeegenomenItems(mee);
     setMeegenomenTerug({});
-    setMode("keuze");
+    if (nextMode === "zonder_vervolg") setZonderVervolgFactuur("");
+    setMode(nextMode);
   }
 
   function meegenomenTerugOk() {
@@ -802,6 +806,13 @@ export default function OphaalOrdersPage() {
                         >
                           Vervolg
                         </button>
+                        <button
+                          type="button"
+                          onClick={() => void openOrder(o.id, "zonder_vervolg")}
+                          className="rounded-lg border border-koopje-black/20 px-3 py-1.5 text-sm text-koopje-black hover:border-koopje-orange"
+                        >
+                          Afronden zonder vervolg
+                        </button>
                       </div>
                     </div>
                   </li>
@@ -906,20 +917,6 @@ export default function OphaalOrdersPage() {
               >
                 Fiets wordt opgehaald
               </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setZonderVervolgFactuur("");
-                  setMode("zonder_vervolg");
-                }}
-                className="rounded-xl border border-koopje-black/15 bg-white px-4 py-4 text-left font-medium text-koopje-black hover:border-koopje-orange sm:col-span-2"
-              >
-                Afronden zonder vervolg
-                <span className="mt-1 block text-xs font-normal text-koopje-black/55">
-                  Factuur is elders gemaakt — order naar afgeronde/geschiedenis,
-                  optioneel Moneybird-factuur koppelen.
-                </span>
-              </button>
             </div>
           </div>
         )}
@@ -970,7 +967,11 @@ export default function OphaalOrdersPage() {
               <button
                 type="button"
                 disabled={saving}
-                onClick={() => setMode("keuze")}
+                onClick={() => {
+                  setMode("list");
+                  setSelected(null);
+                  setZonderVervolgFactuur("");
+                }}
                 className="rounded-xl border border-stone-200 px-4 py-2.5 text-sm text-koopje-black hover:bg-stone-50"
               >
                 Terug
