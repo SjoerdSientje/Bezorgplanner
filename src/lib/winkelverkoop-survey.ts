@@ -82,8 +82,26 @@ function appBaseUrl(): string {
   return "http://localhost:3000";
 }
 
+function isLocalAppUrl(url: string): boolean {
+  return /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(url);
+}
+
+/** Base URL for links in klantmails — nooit localhost. */
+function surveyMailBaseUrl(): string {
+  const fromEnv = String(process.env.NEXT_PUBLIC_APP_URL ?? "").trim().replace(
+    /\/$/,
+    ""
+  );
+  if (fromEnv && !isLocalAppUrl(fromEnv)) return fromEnv;
+  const vercel = String(process.env.VERCEL_URL ?? "").trim();
+  if (vercel && !vercel.includes("localhost")) {
+    return `https://${vercel.replace(/\/$/, "")}`;
+  }
+  return "https://bezorgplanner.vercel.app";
+}
+
 export function surveyUrlForToken(token: string): string {
-  return `${appBaseUrl()}/enquete/${encodeURIComponent(token)}`;
+  return `${surveyMailBaseUrl()}/enquete/${encodeURIComponent(token)}`;
 }
 
 function newToken(): string {

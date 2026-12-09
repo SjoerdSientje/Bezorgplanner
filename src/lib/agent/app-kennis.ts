@@ -118,8 +118,12 @@ Onder €490 + fulfilled: conceptfactuur kan automatisch gemaild worden. ≥ €
       "send_invoice",
       "e-mail",
     ],
-    body: `De agent kan voor een bestaande reparatie- of Shopify-order een Moneybird-conceptfactuur aanmaken/bijwerken (maak_moneybird_factuur) en die per e-mail versturen (stuur_moneybird_factuur of ook_versturen).
-Regels komen uit de order (producten/reparatieregels). Geen vrije factuur zonder order. MP/winkel meestal handmatig. Voor "kan Moneybird X?" gebruikt de agent raadpleeg_moneybird_api.`,
+    body: `Sientje mag app-data breed inzien en bewerken (na bevestiging bij mutaties):
+- Inzien: zoek_orders, bekijk_order, lijst_orders, lijst_planning, zoek_voorraad, bekijk_shopify_order, bekijk_moneybird_factuur.
+- Rapporten/PDF: maak_data_rapport, haal_factuur_link, stuur_aankoopbewijs.
+- Bezorgplanner wijzigen: wijzig_order (volledige order-PATCH whitelist), set_aankomsttijd_slots, ophalen_zonder_vervolg.
+- Moneybird/Shopify: maak/stuur/verwijder conceptfactuur, markeer fulfilled/betaald.
+Geen externe API-docs. Geen vrije status-string buiten bestaande flows.`,
   },
   {
     id: "planning-ritjes",
