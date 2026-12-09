@@ -16,6 +16,7 @@ import {
   diffShopifyLineSnapshots,
   effectiveShopifyLineQuantity,
   listShopifyRefundCredits,
+  netShopifyLineItemsForInventory,
   shopifyOrderPaymentAmounts,
 } from "@/lib/shopify-order";
 import {
@@ -1317,7 +1318,8 @@ async function buildInvoiceDetailsInternal(
     return details.length > 0 ? details : null;
   }
 
-  for (const li of order.line_items ?? []) {
+  // Netto na order-edit + gedeeltelijke refunds (anders blijft draft na refund vol).
+  for (const li of netShopifyLineItemsForInventory(order)) {
     await pushLineItemDetail(li);
   }
 

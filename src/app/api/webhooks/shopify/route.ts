@@ -265,12 +265,11 @@ async function removeShopifyOrderEverywhere(
       } catch (relErr) {
         console.error("[webhooks/shopify] inventory reservations release:", relErr);
       }
-      if (!wasPaid) {
-        try {
-          await restoreInventoryForShopifyOrder(supabase, orderPayload);
-        } catch (restErr) {
-          console.error("[webhooks/shopify] inventory restore:", restErr);
-        }
+      // Altijd restore proberen (ook betaald): restore is zelf idempotent via deduction-mark.
+      try {
+        await restoreInventoryForShopifyOrder(supabase, orderPayload);
+      } catch (restErr) {
+        console.error("[webhooks/shopify] inventory restore:", restErr);
       }
     }
   }
@@ -363,9 +362,6 @@ export async function POST(request: NextRequest) {
 
     // Optionele dedicated refund-webhook (naast orders/updated met refunds[]).
     if (topic === "refunds/create") {
-      if (!isMoneybirdConfigured()) {
-        return NextResponse.json({ ok: true, skipped: "moneybird_not_configured" });
-      }
       const refundPayload = JSON.parse(raw) as ShopifyRefund & {
         order_id?: string | number | null;
       };
@@ -386,9 +382,9 @@ export async function POST(request: NextRequest) {
       ) {
         fullOrder.refunds = [...existingRefunds, refundPayload];
       }
+      const supabase = createClient(supabaseUrl, supabaseServiceKey);
       const financial = String(fullOrder.financial_status ?? "").toLowerCase();
       if (financial === "refunded" || financial === "voided") {
-        const supabase = createClient(supabaseUrl, supabaseServiceKey);
         await removeShopifyOrderEverywhere(supabase, orderId, fullOrder);
         return NextResponse.json({
           ok: true,
@@ -398,12 +394,33 @@ export async function POST(request: NextRequest) {
           via: "refunds/create",
         });
       }
-      const result = await syncCreditsFromShopifyRefunds(fullOrder);
+
+      // Factuurmutatie (concept-credit) — optioneel als Moneybird aan staat.
+      let creditResult: Awaited<
+        ReturnType<typeof syncCreditsFromShopifyRefunds>
+      > | null = null;
+      if (isMoneybirdConfigured()) {
+        try {
+          creditResult = await syncCreditsFromShopifyRefunds(fullOrder);
+        } catch (mbErr) {
+          console.error("[webhooks/shopify] refund credits:", mbErr);
+        }
+      }
+
+      // Voorraad/reservering altijd meteen bijwerken (ook zonder Moneybird).
+      // Refunds wijzigen current_quantity niet → netShopifyLineItemsForInventory.
+      try {
+        await syncReservationsForShopifyOrderUpdate(supabase, fullOrder);
+        await syncInventoryForShopifyOrderUpdate(supabase, fullOrder);
+      } catch (invErr) {
+        console.error("[webhooks/shopify] inventory on partial refund:", invErr);
+      }
+
       return NextResponse.json({
         ok: true,
         topic: "refunds/create",
         shopifyOrderId: orderId,
-        ...result,
+        ...(creditResult ?? { created: 0, skipped: 0 }),
       });
     }
 

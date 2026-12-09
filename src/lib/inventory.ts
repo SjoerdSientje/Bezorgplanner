@@ -9,7 +9,10 @@ import {
   type ShopifyAdminProductVariant,
 } from "@/lib/shopify-admin";
 import type { ShopifyLineItem, ShopifyOrder, LineItemForJson } from "@/lib/shopify-order";
-import { buildStructuredLineItems } from "@/lib/shopify-order";
+import {
+  buildStructuredLineItems,
+  netShopifyLineItemsForInventory,
+} from "@/lib/shopify-order";
 import { allAccountEmails, getInventoryScanOwnerEmail, shopifyWebhookOrderAppliesToOwner } from "@/lib/account";
 import { normalizeEmail } from "@/lib/auth-shared";
 import { getAmsterdamCalendarDate, getAmsterdamDayUtcRange } from "@/lib/planning-date";
@@ -2031,7 +2034,7 @@ export async function deductInventoryForShopifyOrder(
   const shopifyOrderId = String(order.id ?? "").trim();
   if (!shopifyOrderId) return;
 
-  const rawItems = order.line_items ?? [];
+  const rawItems = netShopifyLineItemsForInventory(order);
   if (rawItems.length === 0) return;
 
   for (const ownerEmail of allAccountEmails()) {
@@ -2063,9 +2066,9 @@ export async function restoreInventoryForShopifyOrder(
 
   const orderReference = String(order.name ?? shopifyOrderId);
 
+  // Alle owners met een aftrek-mark — niet alleen note-match (synthetic/cancel payloads
+  // missen vaak note; anders blijft afgeschreven voorraad hangen).
   for (const ownerEmail of allAccountEmails()) {
-    if (!shopifyWebhookOrderAppliesToOwner(ownerEmail, order.note)) continue;
-
     const hadDeduction = await hasOrderDeduction(
       supabase,
       ownerEmail,
@@ -2083,7 +2086,7 @@ export async function restoreInventoryForShopifyOrder(
     );
 
     if (!reversed) {
-      // Fallback: huidige line items (oude orders zonder nette mutatie-trail).
+      // Fallback: oorspronkelijke (pre-refund) line items — volledige cancel/restore.
       const rawItems = order.line_items ?? [];
       if (rawItems.length > 0) {
         const rules = await loadProductDefaultItemsRules(supabase, ownerEmail);
@@ -2307,11 +2310,10 @@ export async function syncInventoryForShopifyOrderUpdate(
   if (!shopifyOrderId) return;
 
   const orderReference = String(order.name ?? shopifyOrderId);
-  const rawItems = order.line_items ?? [];
+  // Netto na order-edit + refunds (refunds updaten current_quantity niet).
+  const rawItems = netShopifyLineItemsForInventory(order);
 
   for (const ownerEmail of allAccountEmails()) {
-    if (!shopifyWebhookOrderAppliesToOwner(ownerEmail, order.note)) continue;
-
     const hadDeduction = await hasOrderDeduction(
       supabase,
       ownerEmail,
@@ -2319,6 +2321,7 @@ export async function syncInventoryForShopifyOrderUpdate(
       shopifyOrderId
     );
     if (!hadDeduction) continue;
+    // Note-filter overslaan als er al afgeschreven is (cancel/refund payloads missen note).
 
     const { data: existingOrder } = await supabase
       .from("orders")
@@ -2553,6 +2556,24 @@ export async function deductInventoryForMoneybirdInvoice(
     String(invoice.reference ?? "").trim() ||
     String(invoice.invoice_id ?? "").trim() ||
     `moneybird:${invoiceId}`;
+
+  // Credit/add/refund-concepten mogen NOOIT als aftrek tellen (ook niet via
+  // moneybird-regels fallback wanneer shopify-order-id niet resolved).
+  if (
+    /^shopify:\d+:/i.test(orderReference) ||
+    /^correctie factuur/i.test(orderReference)
+  ) {
+    return { deducted: false, skippedReason: "credit_or_auxiliary_invoice" };
+  }
+  const totalRaw =
+    (invoice as { total_price_incl_tax?: string | number | null })
+      .total_price_incl_tax ?? null;
+  if (totalRaw != null) {
+    const total = parseFloat(String(totalRaw));
+    if (Number.isFinite(total) && total < 0) {
+      return { deducted: false, skippedReason: "credit_invoice_negative_total" };
+    }
+  }
 
   const shopifyOrderId = await resolveShopifyOrderIdForInventoryDeduct(
     supabase,

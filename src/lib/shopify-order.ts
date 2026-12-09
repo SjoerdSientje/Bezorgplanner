@@ -164,6 +164,54 @@ export function activeShopifyLineItems(
   return (order.line_items ?? []).filter((li) => effectiveShopifyLineQuantity(li) > 0);
 }
 
+/**
+ * Som van refund_line_items per Shopify line_item_id.
+ * Refunds wijzigen `current_quantity` niet — alleen order-edits doen dat.
+ */
+export function refundedQuantityByShopifyLineItemId(
+  order: Pick<ShopifyOrder, "refunds">
+): Map<string, number> {
+  const byLineId = new Map<string, number>();
+  for (const refund of order.refunds ?? []) {
+    for (const rli of refund.refund_line_items ?? []) {
+      const lineId = String(rli.line_item_id ?? rli.line_item?.id ?? "").trim();
+      if (!lineId) continue;
+      const qtyRaw = rli.quantity;
+      const qty =
+        typeof qtyRaw === "number"
+          ? qtyRaw
+          : parseFloat(String(qtyRaw ?? "0").replace(",", "."));
+      if (!Number.isFinite(qty) || qty <= 0) continue;
+      byLineId.set(lineId, (byLineId.get(lineId) ?? 0) + Math.round(qty));
+    }
+  }
+  return byLineId;
+}
+
+/**
+ * Actieve line items voor voorraad/reservering: order-edit (`current_quantity`)
+ * én gedeeltelijke refunds (`refunds[].refund_line_items`).
+ */
+export function netShopifyLineItemsForInventory(
+  order: Pick<ShopifyOrder, "line_items" | "refunds">
+): ShopifyLineItem[] {
+  const refunded = refundedQuantityByShopifyLineItemId(order);
+  const out: ShopifyLineItem[] = [];
+  for (const li of order.line_items ?? []) {
+    const base = effectiveShopifyLineQuantity(li);
+    const lineId = String(li.id ?? "").trim();
+    const refundQty = lineId ? refunded.get(lineId) ?? 0 : 0;
+    const net = Math.max(0, base - refundQty);
+    if (net <= 0) continue;
+    out.push({
+      ...li,
+      current_quantity: net,
+      quantity: net,
+    });
+  }
+  return out;
+}
+
 /** Ordertotaal: prefer `current_total_price` (na edit) boven `total_price`. */
 export function shopifyOrderCurrentTotal(order: ShopifyOrder): number {
   const current = order.current_total_price;
@@ -1034,17 +1082,22 @@ export type ShopifyLineSnapshot = {
 
 export function buildShopifyLineSnapshot(order: ShopifyOrder): ShopifyLineSnapshot[] {
   const out: ShopifyLineSnapshot[] = [];
+  // Netto: order-edit + refunds (refunds raken current_quantity niet).
+  const refunded = refundedQuantityByShopifyLineItemId(order);
   for (const li of order.line_items ?? []) {
     const id = String(li.id ?? "").trim();
     if (!id) continue;
-    const qty = effectiveShopifyLineQuantity(li);
+    const qty = Math.max(
+      0,
+      effectiveShopifyLineQuantity(li) - (refunded.get(id) ?? 0)
+    );
     const unitPrice =
       typeof li.price === "number"
         ? li.price
         : parseFloat(String(li.price ?? "0").replace(",", ".")) || 0;
     out.push({
       id,
-      qty: Math.max(0, qty),
+      qty,
       name: String(li.name ?? "").trim(),
       unitPrice: Number.isFinite(unitPrice) ? unitPrice : 0,
     });

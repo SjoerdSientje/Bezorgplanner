@@ -22,7 +22,10 @@ import {
 } from "@/lib/inventory";
 import { AUTO_FINALIZE_INVOICE_BELOW_EUR, shopifyOrderBillableTotalIncl } from "@/lib/moneybird";
 import { loadProductDefaultItemsRules } from "@/lib/product-rules-server";
-import { activeShopifyLineItems, type ShopifyOrder } from "@/lib/shopify-order";
+import {
+  netShopifyLineItemsForInventory,
+  type ShopifyOrder,
+} from "@/lib/shopify-order";
 
 export type InventoryReservationSource = "shopify" | "marktplaats" | "reparatie";
 
@@ -452,7 +455,8 @@ export async function reserveInventoryForShopifyOrder(
 ): Promise<void> {
   const shopifyOrderId = String(order.id ?? "").trim();
   if (!shopifyOrderId) return;
-  const rawItems = activeShopifyLineItems(order);
+  // Netto: order-edit + refunds (refunds raken current_quantity niet).
+  const rawItems = netShopifyLineItemsForInventory(order);
   if (rawItems.length === 0) return;
 
   const orderReference = String(order.name ?? shopifyOrderId);
@@ -497,7 +501,8 @@ export async function syncReservationsForShopifyOrderUpdate(
   if (!shopifyOrderId) return;
 
   const orderReference = String(order.name ?? shopifyOrderId);
-  const activeItems = activeShopifyLineItems(order);
+  // Netto na order-edit én gedeeltelijke refunds.
+  const activeItems = netShopifyLineItemsForInventory(order);
 
   for (const ownerEmail of allAccountEmails()) {
     const applies = shopifyWebhookOrderAppliesToOwner(ownerEmail, order.note);
@@ -632,7 +637,7 @@ export async function maybeCommitInventoryOnShopifyFulfilled(
   const shopifyOrderId = String(order.id ?? "").trim();
   if (!shopifyOrderId) return;
 
-  const rawItems = activeShopifyLineItems(order);
+  const rawItems = netShopifyLineItemsForInventory(order);
   const orderReference = String(order.name ?? shopifyOrderId);
 
   for (const ownerEmail of allAccountEmails()) {
