@@ -53,6 +53,7 @@ export async function POST(request: NextRequest) {
       ? body.reparatie_regels
       : null;
     const convertToOphalen = Boolean(body.convert_to_ophalen);
+    const convertToReparatieDeur = Boolean(body.convert_to_reparatie_deur);
     const reparatieBetaalwijzeBody = String(body.reparatie_betaalwijze ?? "")
       .trim()
       .toLowerCase();
@@ -106,6 +107,7 @@ export async function POST(request: NextRequest) {
           : String(order.reparatie_betaalwijze ?? "") === "factuur";
 
     // Reparatie aan huis: producten/arbeid controleren of omzetten naar ophalen.
+    // Ophalen → reparatie aan huis: type flip + zelfde producten/factuur-pad.
     let reparatieInvoiceId =
       (order.moneybird_invoice_id as string | null | undefined) ?? null;
     let reparatieLineItemsForDeduct: Array<{
@@ -116,6 +118,29 @@ export async function POST(request: NextRequest) {
       variant_id?: string | number | null;
     }> = [];
     let convertedToOphalen = false;
+    let convertedToReparatieDeur = false;
+
+    if (
+      order.type === "reparatie_ophalen" &&
+      convertToReparatieDeur &&
+      !convertToOphalen
+    ) {
+      await supabase
+        .from("orders")
+        .update({
+          type: "reparatie_deur",
+          producten_nog_niet_bekend: false,
+          // Ophaal-wachtkamer velden wissen — dit wordt een normale deur-afronding.
+          opgehaald_at: null,
+          opgehaald_door: null,
+          ophalen_meegenomen_json: null,
+          ophalen_afgehandeld_via: null,
+        })
+        .eq("id", orderId)
+        .eq("owner_email", ownerEmail);
+      convertedToReparatieDeur = true;
+      (order as { type?: string }).type = "reparatie_deur";
+    }
 
     if (order.type === "reparatie_deur" && convertToOphalen) {
       const {
@@ -448,7 +473,9 @@ export async function POST(request: NextRequest) {
 
     const orderType = String((order as { type?: string }).type ?? "").trim();
     const isOphaalWachtkamer =
-      orderSource === "reparatie" && orderType === "reparatie_ophalen";
+      orderSource === "reparatie" &&
+      orderType === "reparatie_ophalen" &&
+      !convertedToReparatieDeur;
 
     const {
       parseOphalenMeegenomenJson,

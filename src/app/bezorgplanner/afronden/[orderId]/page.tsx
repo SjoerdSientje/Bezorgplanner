@@ -251,6 +251,7 @@ export default function AfrondenVragenlijstPage({
   const [reparatieRegels, setReparatieRegels] = useState<ReparatieDraftRegel[]>([]);
   const [reparatieRegelsLoaded, setReparatieRegelsLoaded] = useState(false);
   const [convertToOphalen, setConvertToOphalen] = useState(false);
+  const [convertToReparatieDeur, setConvertToReparatieDeur] = useState(false);
   const [reparatieFactuur, setReparatieFactuur] = useState<"factuur" | "contant" | "">(
     ""
   );
@@ -274,7 +275,12 @@ export default function AfrondenVragenlijstPage({
   const isReparatieDeur = order?.type === "reparatie_deur";
   const isReparatieOphalen = order?.type === "reparatie_ophalen";
   const isReparatieTerugbrengen = order?.type === "reparatie_terugbrengen";
-  const goesToOphaalWachtkamer = isReparatieOphalen || convertToOphalen;
+  const goesToOphaalWachtkamer =
+    (isReparatieOphalen && !convertToReparatieDeur) || convertToOphalen;
+  /** Zelfde producten/factuur-UI als reparatie aan huis (aanmaken / afronden). */
+  const showReparatieFactuurForm =
+    (isReparatieDeur && !convertToOphalen) ||
+    (isReparatieOphalen && convertToReparatieDeur);
   const isReparatieOrder =
     String(order?.source ?? "").toLowerCase() === "reparatie" ||
     String(order?.type ?? "").startsWith("reparatie_");
@@ -354,16 +360,24 @@ export default function AfrondenVragenlijstPage({
   }, []);
 
   useEffect(() => {
-    if (isReparatieDeur) void loadStandaard();
-  }, [isReparatieDeur, loadStandaard]);
+    if (showReparatieFactuurForm || isReparatieDeur || isReparatieOphalen) {
+      void loadStandaard();
+    }
+  }, [showReparatieFactuurForm, isReparatieDeur, isReparatieOphalen, loadStandaard]);
 
-  // Prefill factuurkeuze vanuit de order.
+  // Prefill factuurkeuze vanuit de order (deur) of default factuur bij ophaal→deur.
   useEffect(() => {
-    if (!order || order.type !== "reparatie_deur") return;
-    setReparatieFactuur(
-      order.reparatie_betaalwijze === "contant" ? "contant" : "factuur"
-    );
-  }, [order?.id, order?.type, order?.reparatie_betaalwijze]);
+    if (!order) return;
+    if (order.type === "reparatie_deur") {
+      setReparatieFactuur(
+        order.reparatie_betaalwijze === "contant" ? "contant" : "factuur"
+      );
+      return;
+    }
+    if (order.type === "reparatie_ophalen" && convertToReparatieDeur) {
+      setReparatieFactuur((prev) => prev || "factuur");
+    }
+  }, [order?.id, order?.type, order?.reparatie_betaalwijze, convertToReparatieDeur]);
 
   // Prefill "Bedrag" met nog te betalen (voorkomt handmatig alleen fietsprijs invullen).
   useEffect(() => {
@@ -379,35 +393,49 @@ export default function AfrondenVragenlijstPage({
     setBetaalBedrag((prev) => (prev.trim() ? prev : String(Math.round(te * 100) / 100)));
   }, [order?.id, order?.te_betalen, order?.bestelling_totaal_prijs]);
 
-  // Prefill producten/arbeid voor reparatie aan huis.
+  // Prefill producten/arbeid voor reparatie aan huis (of na omzetting vanaf ophalen).
   useEffect(() => {
-    if (!order || order.type !== "reparatie_deur" || reparatieRegelsLoaded) return;
-    if (Boolean(order.producten_nog_niet_bekend)) {
-      setReparatieRegels([emptyReparatieRegel()]);
-    } else {
-      const stored = parseStoredReparatieRegels(order.reparatie_regels_json);
-      if (stored.length > 0) {
-        setReparatieRegels(
-          stored.map((r) => ({
-            key: mkRegelKey(),
-            mode: "custom" as const,
-            naam: r.naam,
-            onderdeel_naam: String(r.onderdeel_naam || r.naam || ""),
-            onderdeel_prijs_incl:
-              r.onderdeel_prijs_incl != null && Number(r.onderdeel_prijs_incl) > 0
-                ? String(r.onderdeel_prijs_incl)
-                : "",
-            shopify_product_id: r.shopify_product_id ?? null,
-            shopify_variant_id: r.shopify_variant_id ?? null,
-            arbeid_uren: String(r.arbeid_uren ?? 0),
-          }))
-        );
-      } else {
+    if (!order || reparatieRegelsLoaded) return;
+    if (order.type === "reparatie_deur") {
+      if (Boolean(order.producten_nog_niet_bekend)) {
         setReparatieRegels([emptyReparatieRegel()]);
+      } else {
+        const stored = parseStoredReparatieRegels(order.reparatie_regels_json);
+        if (stored.length > 0) {
+          setReparatieRegels(
+            stored.map((r) => ({
+              key: mkRegelKey(),
+              mode: "custom" as const,
+              naam: r.naam,
+              onderdeel_naam: String(r.onderdeel_naam || r.naam || ""),
+              onderdeel_prijs_incl:
+                r.onderdeel_prijs_incl != null && Number(r.onderdeel_prijs_incl) > 0
+                  ? String(r.onderdeel_prijs_incl)
+                  : "",
+              shopify_product_id: r.shopify_product_id ?? null,
+              shopify_variant_id: r.shopify_variant_id ?? null,
+              arbeid_uren: String(r.arbeid_uren ?? 0),
+            }))
+          );
+        } else {
+          setReparatieRegels([emptyReparatieRegel()]);
+        }
       }
+      setReparatieRegelsLoaded(true);
+      return;
     }
+    if (order.type === "reparatie_ophalen" && convertToReparatieDeur) {
+      setReparatieRegels([emptyReparatieRegel()]);
+      setReparatieRegelsLoaded(true);
+    }
+  }, [order, reparatieRegelsLoaded, convertToReparatieDeur]);
+
+  // Bij aanvinken ophaal→deur: lege factuurregels klaarzetten.
+  useEffect(() => {
+    if (!isReparatieOphalen || !convertToReparatieDeur) return;
+    setReparatieRegels((prev) => (prev.length > 0 ? prev : [emptyReparatieRegel()]));
     setReparatieRegelsLoaded(true);
-  }, [order, reparatieRegelsLoaded]);
+  }, [isReparatieOphalen, convertToReparatieDeur]);
 
   function addStandaardRegel(id: string) {
     const s = standaard.find((i) => i.id === id);
@@ -439,7 +467,7 @@ export default function AfrondenVragenlijstPage({
   }
 
   const showProductChecklist =
-    Boolean(order) && !isReparatieDeur && !goesToOphaalWachtkamer;
+    Boolean(order) && !showReparatieFactuurForm && !goesToOphaalWachtkamer;
   const checklist = useMemo(
     () => (showProductChecklist && order ? parseChecklist(order, productRules) : []),
     [order, productRules, showProductChecklist]
@@ -486,16 +514,16 @@ export default function AfrondenVragenlijstPage({
   const serienummerOk = !isMpOrder || geenGarantie || serienummer.trim().length > 0;
 
   const reparatieSubtotaal = useMemo(() => {
-    if (!isReparatieDeur || convertToOphalen) return 0;
+    if (!showReparatieFactuurForm) return 0;
     return reparatieRegels.reduce((sum, r) => {
       const prijs = parseFloat(r.onderdeel_prijs_incl.replace(",", ".")) || 0;
       const uren = parseFloat(r.arbeid_uren.replace(",", ".")) || 0;
       return sum + prijs + arbeidPrijsIncl(uren);
     }, 0);
-  }, [isReparatieDeur, convertToOphalen, reparatieRegels]);
+  }, [showReparatieFactuurForm, reparatieRegels]);
 
   const voorrijBedrag =
-    isReparatieDeur && !convertToOphalen && order?.voorrij_bedrag != null
+    showReparatieFactuurForm && order?.voorrij_bedrag != null
       ? Number(order.voorrij_bedrag)
       : 0;
   const reparatieTotaalInclVoorrij =
@@ -503,8 +531,7 @@ export default function AfrondenVragenlijstPage({
     100;
 
   const reparatieProductsOk =
-    !isReparatieDeur ||
-    convertToOphalen ||
+    !showReparatieFactuurForm ||
     reparatieRegels.some((r) => {
       if (r.mode === "standaard") {
         return (
@@ -518,7 +545,7 @@ export default function AfrondenVragenlijstPage({
         (parseFloat(r.arbeid_uren.replace(",", ".")) || 0) > 0
       );
     });
-  const reparatieFactuurOk = !isReparatieDeur || convertToOphalen || Boolean(reparatieFactuur);
+  const reparatieFactuurOk = !showReparatieFactuurForm || Boolean(reparatieFactuur);
   const canSubmit =
     bezorgerNaam.trim().length > 0 &&
     paymentOk &&
@@ -546,12 +573,15 @@ export default function AfrondenVragenlijstPage({
           betaal_bedrag: needsBedrag ? parseFloat(betaalBedrag.trim().replace(",", ".")) : undefined,
           serienummer: isMpOrder ? serienummer.trim() : undefined,
           convert_to_ophalen: isReparatieDeur ? convertToOphalen : undefined,
-          reparatie_betaalwijze:
-            isReparatieDeur && !convertToOphalen ? reparatieFactuur : undefined,
-          reparatie_regels:
-            isReparatieDeur && !convertToOphalen
-              ? draftRegelsToApiPayload(reparatieRegels)
-              : undefined,
+          convert_to_reparatie_deur: isReparatieOphalen
+            ? convertToReparatieDeur
+            : undefined,
+          reparatie_betaalwijze: showReparatieFactuurForm
+            ? reparatieFactuur
+            : undefined,
+          reparatie_regels: showReparatieFactuurForm
+            ? draftRegelsToApiPayload(reparatieRegels)
+            : undefined,
           achtergrondverhaal_toevoeging:
             isReparatieOrder && showAchtergrondToevoegen
               ? achtergrondToevoeging.trim() || undefined
@@ -600,7 +630,10 @@ export default function AfrondenVragenlijstPage({
     isMpOrder,
     needsBedrag,
     isReparatieDeur,
+    isReparatieOphalen,
     convertToOphalen,
+    convertToReparatieDeur,
+    showReparatieFactuurForm,
     reparatieFactuur,
     reparatieRegels,
     isReparatieOrder,
@@ -649,7 +682,7 @@ export default function AfrondenVragenlijstPage({
                 </span>
               </p>
 
-              {(isReparatieOphalen || convertToOphalen) && (
+              {goesToOphaalWachtkamer && (
                 <div className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">
                   Na afronden verdwijnt deze ophaalrit uit de planning en komt hij
                   onder <span className="font-semibold">Ophaal orders</span>{" "}
@@ -663,37 +696,66 @@ export default function AfrondenVragenlijstPage({
                 </div>
               )}
 
-              {isReparatieDeur && (
+              {(isReparatieDeur || isReparatieOphalen) && (
                 <div
                   className={`rounded-2xl border p-5 shadow-sm ${
-                    productenNogNietBekend && !convertToOphalen
+                    productenNogNietBekend && showReparatieFactuurForm
                       ? "border-amber-200 bg-amber-50"
                       : "border-stone-200 bg-white"
                   }`}
                 >
-                  <label className="mb-4 flex cursor-pointer items-start gap-3 rounded-xl border border-stone-200 bg-white px-3 py-3 text-sm">
-                    <input
-                      type="checkbox"
-                      className="mt-0.5 accent-koopje-orange"
-                      checked={convertToOphalen}
-                      onChange={(e) => setConvertToOphalen(e.target.checked)}
-                    />
-                    <span>
-                      <span className="font-semibold text-koopje-black">
-                        Omzetten naar ophalen-order
+                  {isReparatieDeur && (
+                    <label className="mb-4 flex cursor-pointer items-start gap-3 rounded-xl border border-stone-200 bg-white px-3 py-3 text-sm">
+                      <input
+                        type="checkbox"
+                        className="mt-0.5 accent-koopje-orange"
+                        checked={convertToOphalen}
+                        onChange={(e) => setConvertToOphalen(e.target.checked)}
+                      />
+                      <span>
+                        <span className="font-semibold text-koopje-black">
+                          Omzetten naar ophalen-order
+                        </span>
+                        <span className="mt-0.5 block text-xs text-koopje-black/60">
+                          Geen reparatie uitgevoerd — bike opgehaald. Gaat naar
+                          Ophaal orders (niet naar afgeronde orders). Conceptfactuur
+                          {order.reparatie_betaalwijze === "contant"
+                            ? " (n.v.t. bij contant)"
+                            : " wordt verwijderd uit Moneybird"}
+                          .
+                        </span>
                       </span>
-                      <span className="mt-0.5 block text-xs text-koopje-black/60">
-                        Geen reparatie uitgevoerd — bike opgehaald. Gaat naar
-                        Ophaal orders (niet naar afgeronde orders). Conceptfactuur
-                        {order.reparatie_betaalwijze === "contant"
-                          ? " (n.v.t. bij contant)"
-                          : " wordt verwijderd uit Moneybird"}
-                        .
-                      </span>
-                    </span>
-                  </label>
+                    </label>
+                  )}
 
-                  {!convertToOphalen && (
+                  {isReparatieOphalen && (
+                    <label
+                      className={`flex cursor-pointer items-start gap-3 rounded-xl border border-stone-200 bg-white px-3 py-3 text-sm ${
+                        convertToReparatieDeur ? "mb-4" : ""
+                      }`}
+                    >
+                      <input
+                        type="checkbox"
+                        className="mt-0.5 accent-koopje-orange"
+                        checked={convertToReparatieDeur}
+                        onChange={(e) =>
+                          setConvertToReparatieDeur(e.target.checked)
+                        }
+                      />
+                      <span>
+                        <span className="font-semibold text-koopje-black">
+                          Toch aan huis gerepareerd
+                        </span>
+                        <span className="mt-0.5 block text-xs text-koopje-black/60">
+                          Omzetten naar reparatie aan huis: producten/arbeid
+                          toevoegen (zelfde factuurvorm) en afronden als gewone
+                          deur-reparatie — niet naar Ophaal orders.
+                        </span>
+                      </span>
+                    </label>
+                  )}
+
+                  {showReparatieFactuurForm && (
                     <>
                       <div className="mb-4">
                         <p className="mb-2 text-sm font-semibold text-koopje-black">
@@ -1274,7 +1336,7 @@ export default function AfrondenVragenlijstPage({
               >
                 {saving
                   ? "Afronden…"
-                  : convertToOphalen || isReparatieOphalen
+                  : goesToOphaalWachtkamer
                     ? "Afronden → Ophaal orders"
                     : "Order afronden"}
               </button>
