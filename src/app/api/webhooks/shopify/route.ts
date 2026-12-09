@@ -246,18 +246,31 @@ async function removeShopifyOrderEverywhere(
   );
   const wasPaid = wasPaidFromShopify || wasPaidFromDb;
 
+  // Reservering vrij + afschrijving terug (ook bij betaalde orders die gecrediteerd worden).
+  // Concept-credit in Moneybird hoeft niet verzonden te zijn.
   if (orderPayload) {
     try {
-      await releaseReservationsForShopifyOrder(supabase, orderPayload);
+      const { reverseShopifyOrderInventoryOnCreditOrCancel } = await import(
+        "@/lib/inventory-reservations"
+      );
+      await reverseShopifyOrderInventoryOnCreditOrCancel(
+        supabase,
+        shopifyOrderId,
+        orderPayload
+      );
     } catch (invErr) {
-      console.error("[webhooks/shopify] inventory reservations release:", invErr);
-    }
-    // Onbetaald cancel/delete: ook afgeschreven voorraad terug (na verzonden factuur).
-    if (!wasPaid) {
+      console.error("[webhooks/shopify] inventory reverse on cancel:", invErr);
       try {
-        await restoreInventoryForShopifyOrder(supabase, orderPayload);
-      } catch (invErr) {
-        console.error("[webhooks/shopify] inventory restore:", invErr);
+        await releaseReservationsForShopifyOrder(supabase, orderPayload);
+      } catch (relErr) {
+        console.error("[webhooks/shopify] inventory reservations release:", relErr);
+      }
+      if (!wasPaid) {
+        try {
+          await restoreInventoryForShopifyOrder(supabase, orderPayload);
+        } catch (restErr) {
+          console.error("[webhooks/shopify] inventory restore:", restErr);
+        }
       }
     }
   }

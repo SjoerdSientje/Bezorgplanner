@@ -590,6 +590,34 @@ export async function releaseReservationsForShopifyOrder(
   }
 }
 
+/**
+ * Annulering / volledige credit: reservering weg + (indien afgeschreven) voorraad terug.
+ * Concept-credit hoeft niet verzonden — Shopify-cancel/credit is genoeg.
+ */
+export async function reverseShopifyOrderInventoryOnCreditOrCancel(
+  supabase: SupabaseClient,
+  shopifyOrderId: string,
+  order?: ShopifyOrder | null
+): Promise<void> {
+  const id = String(shopifyOrderId ?? "").trim();
+  if (!id) return;
+
+  const synthetic: ShopifyOrder =
+    order && String(order.id ?? "").trim() === id
+      ? order
+      : ({
+          id,
+          name: order?.name ?? `shopify:${id}`,
+          line_items: order?.line_items ?? [],
+          note: order?.note ?? null,
+        } as ShopifyOrder);
+
+  await releaseReservationsForShopifyOrder(supabase, synthetic);
+
+  const { restoreInventoryForShopifyOrder } = await import("@/lib/inventory");
+  await restoreInventoryForShopifyOrder(supabase, synthetic);
+}
+
 /** Commit bij fulfillment_status=fulfilled én totaal < €490. */
 export async function maybeCommitInventoryOnShopifyFulfilled(
   supabase: SupabaseClient,

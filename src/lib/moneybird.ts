@@ -259,8 +259,43 @@ export async function resolveShopifyOrderIdFromMoneybirdMainInvoice(
   return orderId || null;
 }
 
+/** Credit-/correctiefactuur: negatief totaal of afgeleid kenmerk (niet de hoofdfactuur). */
+function looksLikeCreditOrCorrectionInvoice(
+  invoice: MoneybirdSalesInvoice | null | undefined
+): boolean {
+  if (!invoice) return false;
+  if (isShopifyDerivedInvoiceReference(invoice.reference)) return true;
+  const raw =
+    (invoice as { total_price_incl_tax?: string | number | null })
+      .total_price_incl_tax ?? invoice.price_total;
+  const total = parseFloat(String(raw ?? "0"));
+  return Number.isFinite(total) && total < 0;
+}
+
 /**
- * Zoek hoofdfactuur: shopify:{id} → lock.invoice_id → Klarna/PAY. payment-id als kenmerk.
+ * Bij gedeelde kenmerken (bug: credit behield `shopify:{id}`): verkies echte hoofdfactuur.
+ * Volgorde: niet-concept → niet-negatief totaal → oudste id.
+ */
+function preferMainSalesInvoice(
+  invoices: MoneybirdSalesInvoice[]
+): MoneybirdSalesInvoice | null {
+  if (invoices.length === 0) return null;
+  if (invoices.length === 1) return invoices[0] ?? null;
+  const ranked = [...invoices].sort((a, b) => {
+    const aCredit = looksLikeCreditOrCorrectionInvoice(a) ? 1 : 0;
+    const bCredit = looksLikeCreditOrCorrectionInvoice(b) ? 1 : 0;
+    if (aCredit !== bCredit) return aCredit - bCredit;
+    const aDraft = isDraftMoneybirdInvoice(a) ? 1 : 0;
+    const bDraft = isDraftMoneybirdInvoice(b) ? 1 : 0;
+    if (aDraft !== bDraft) return aDraft - bDraft;
+    return String(a.id).localeCompare(String(b.id));
+  });
+  return ranked[0] ?? null;
+}
+
+/**
+ * Zoek hoofdfactuur: lock.invoice_id → shopify:{id} → Klarna/PAY. payment-id als kenmerk.
+ * Lock eerst: find_by_reference kan een concept-credit met hetzelfde kenmerk teruggeven.
  */
 export async function findShopifyMainInvoice(
   shopifyOrderId: string,
@@ -268,11 +303,6 @@ export async function findShopifyMainInvoice(
 ): Promise<MoneybirdSalesInvoice | null> {
   const orderId = String(shopifyOrderId ?? "").trim();
   if (!orderId) return null;
-
-  const classic = await findSalesInvoiceByReference(
-    shopifyReferenceForOrderId(orderId)
-  );
-  if (classic?.id) return classic;
 
   const sb =
     supabase ??
@@ -286,21 +316,37 @@ export async function findShopifyMainInvoice(
     const storedId = String(lockRow?.moneybird_invoice_id ?? "").trim();
     if (storedId) {
       const byId = await fetchSalesInvoiceById(storedId);
-      if (byId) return byId;
+      // Lock wijst naar hoofdfactuur; negeer als hij per ongeluk een credit is.
+      if (byId && !looksLikeCreditOrCorrectionInvoice(byId)) return byId;
+      if (byId) {
+        console.warn(
+          "[moneybird] lock invoice lijkt credit/correctie — zoek door",
+          orderId,
+          storedId
+        );
+      }
     }
+  }
+
+  const classic = await findSalesInvoiceByReference(
+    shopifyReferenceForOrderId(orderId)
+  );
+  if (classic?.id && !looksLikeCreditOrCorrectionInvoice(classic)) {
+    return classic;
   }
 
   try {
     const clearing = await fetchShopifyOrderClearingPayment(orderId);
     if (clearing?.paymentId) {
       const byPay = await findSalesInvoiceByReference(clearing.paymentId);
-      if (byPay?.id) return byPay;
+      if (byPay?.id && !looksLikeCreditOrCorrectionInvoice(byPay)) return byPay;
     }
   } catch {
     // ignore — fallback hieronder
   }
 
-  return null;
+  // Laatste redmiddel: credit-achtige hit (beter iets dan niets voor delete/credit-flows).
+  return classic?.id ? classic : null;
 }
 
 async function findShopifyMainInvoiceWithRetry(
@@ -419,8 +465,9 @@ async function findSalesInvoiceByReference(
   reference: string
 ): Promise<MoneybirdSalesInvoice | null> {
   const enc = encodeURIComponent(reference);
+  let fromEndpoint: MoneybirdSalesInvoice | null = null;
   try {
-    return await moneybirdFetch<MoneybirdSalesInvoice>(
+    fromEndpoint = await moneybirdFetch<MoneybirdSalesInvoice>(
       `/sales_invoices/find_by_reference/${enc}.json`
     );
   } catch (err) {
@@ -428,24 +475,36 @@ async function findSalesInvoiceByReference(
     if (!msg.includes("Moneybird 404")) throw err;
   }
 
-  // Fallback: lijstfilter (vindt ook als find_by_reference traag is na create).
+  // Alleen bij kenmerken die kunnen botsen (hoofd `shopify:{id}` of payment-id)
+  // lijst raadplegen — find_by_reference geeft max 1 hit.
+  const ref = String(reference ?? "").trim();
+  const mayCollide =
+    /^shopify:\d+$/i.test(ref) ||
+    (!!fromEndpoint && looksLikeCreditOrCorrectionInvoice(fromEndpoint));
+  if (fromEndpoint && !mayCollide) return fromEndpoint;
+
   try {
     const filter = encodeURIComponent(`reference:${reference},period:this_year`);
     const list = await moneybirdFetch<MoneybirdSalesInvoice[]>(
       `/sales_invoices.json?filter=${filter}&per_page=25`
     );
-    if (!Array.isArray(list) || list.length === 0) return null;
+    if (!Array.isArray(list) || list.length === 0) return fromEndpoint;
     const exact = list.filter(
       (inv) => String(inv.reference ?? "") === reference
     );
-    if (exact.length === 0) return list[0] ?? null;
-    // Bij dubbele kenmerken (Klarna/PAY-bug): verkies verzonden/betaald boven concept.
-    const nonDraft = exact.find((inv) => !isDraftMoneybirdInvoice(inv));
-    if (nonDraft) return nonDraft;
-    return [...exact].sort((a, b) => String(a.id).localeCompare(String(b.id)))[0] ?? null;
+    const pool =
+      exact.length > 0
+        ? exact
+        : fromEndpoint
+          ? [fromEndpoint, ...list]
+          : list;
+    const preferred = preferMainSalesInvoice(pool);
+    if (preferred) return preferred;
+    return fromEndpoint ?? list[0] ?? null;
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
-    if (msg.includes("Moneybird 404")) return null;
+    if (msg.includes("Moneybird 404")) return fromEndpoint;
+    if (fromEndpoint) return fromEndpoint;
     throw err;
   }
 }
@@ -1400,13 +1459,35 @@ export async function sendSalesInvoiceByEmail(
     salesInvoiceSending.email_address = email;
   }
 
-  return moneybirdFetch<MoneybirdSalesInvoice>(
+  const sent = await moneybirdFetch<MoneybirdSalesInvoice>(
     `/sales_invoices/${id}/send_invoice.json`,
     {
       method: "PATCH",
       body: JSON.stringify({ sales_invoice_sending: salesInvoiceSending }),
     }
   );
+
+  // Niet alleen op Moneybird-webhook vertrouwen (≥€490 mist die vaak) —
+  // reservering → echte aftrek direct na verzenden.
+  try {
+    const { createServerSupabaseClient } = await import("@/lib/supabase");
+    const { deductInventoryForMoneybirdInvoice } = await import("@/lib/inventory");
+    const sb = createServerSupabaseClient();
+    const full = (await fetchSalesInvoiceById(sent.id ?? id)) ?? sent;
+    const result = await deductInventoryForMoneybirdInvoice(sb, full);
+    console.info(
+      "[moneybird] voorraad na verzenden",
+      full.id,
+      result.deducted ? "afgeschreven" : result.skippedReason ?? "skip"
+    );
+  } catch (invErr) {
+    console.error(
+      "[moneybird] voorraad na verzenden mislukt:",
+      invErr instanceof Error ? invErr.message : invErr
+    );
+  }
+
+  return sent;
 }
 
 /**
@@ -1921,6 +2002,33 @@ export async function syncSalesInvoiceFromShopifyOrder(
     console.error(
       "[moneybird] Mollie payment sync mislukt (webhook gaat door):",
       err instanceof Error ? err.message : err
+    );
+  }
+
+  // Defensief: verzonden hoofdfactuur + openstaande reservering → alsnog committen.
+  // Dekt gemiste Moneybird-webhooks (Bianca/Bjorn-casus).
+  try {
+    const inv =
+      invoice?.id
+        ? ((await fetchSalesInvoiceById(invoice.id)) ?? invoice)
+        : invoice;
+    if (inv?.id && !isDraftMoneybirdInvoice(inv)) {
+      const { deductInventoryForMoneybirdInvoice } = await import(
+        "@/lib/inventory"
+      );
+      const result = await deductInventoryForMoneybirdInvoice(supabase, inv);
+      if (result.deducted) {
+        console.info(
+          "[moneybird] voorraad nagekomen bij Shopify-sync",
+          inv.id,
+          inv.reference ?? ""
+        );
+      }
+    }
+  } catch (invErr) {
+    console.error(
+      "[moneybird] voorraad-sync na factuur mislukt:",
+      invErr instanceof Error ? invErr.message : invErr
     );
   }
 
@@ -2624,6 +2732,21 @@ export async function creditSalesInvoiceForShopifyOrderFullRefund(
     const del = await deleteSalesInvoiceForShopifyOrderId(id, {
       allowUnpaidSent: true,
     });
+    try {
+      const { createServerSupabaseClient } = await import("@/lib/supabase");
+      const { reverseShopifyOrderInventoryOnCreditOrCancel } = await import(
+        "@/lib/inventory-reservations"
+      );
+      await reverseShopifyOrderInventoryOnCreditOrCancel(
+        createServerSupabaseClient(),
+        id
+      );
+    } catch (invErr) {
+      console.error(
+        "[moneybird] voorraad reverse na factuur-delete:",
+        invErr instanceof Error ? invErr.message : invErr
+      );
+    }
     return {
       credited: false,
       deleted: del.deleted,
@@ -2646,6 +2769,22 @@ export async function creditSalesInvoiceForShopifyOrderFullRefund(
       existingCredit.reference ?? machineCreditRef,
       existingCredit.id
     );
+    // Credit bestond al maar voorraad/reservering kan nog openstaan (Bjorn-casus).
+    try {
+      const { createServerSupabaseClient } = await import("@/lib/supabase");
+      const { reverseShopifyOrderInventoryOnCreditOrCancel } = await import(
+        "@/lib/inventory-reservations"
+      );
+      await reverseShopifyOrderInventoryOnCreditOrCancel(
+        createServerSupabaseClient(),
+        id
+      );
+    } catch (invErr) {
+      console.error(
+        "[moneybird] voorraad reverse bij bestaande credit:",
+        invErr instanceof Error ? invErr.message : invErr
+      );
+    }
     return {
       credited: false,
       invoiceId: full.id,
@@ -2742,32 +2881,53 @@ export async function creditSalesInvoiceForShopifyOrderFullRefund(
     }
 
     // Direct machine-ref zetten (zichtbare tekst zit al in creditregels).
-    let updated = await moneybirdFetch<MoneybirdSalesInvoice>(
-      `/sales_invoices/${duplicated.id}.json`,
-      {
-        method: "PATCH",
-        body: JSON.stringify({
-          sales_invoice: { reference: machineCreditRef },
-        }),
-      }
-    );
-
-    updated = await dedupeDraftInvoicesByReference(machineCreditRef, updated);
-
-    // Legacy-kenmerk-duplicaten (oude bug) ook opruimen als die als concept bestaan.
+    // Als PATCH faalt blijft duplicate_creditinvoice bestaan — voorraad toch reverten.
+    let updated: MoneybirdSalesInvoice = duplicated;
     try {
-      await dedupeDraftInvoicesByReference(legacyKenmerk, updated);
-    } catch {
-      /* ignore */
+      updated = await moneybirdFetch<MoneybirdSalesInvoice>(
+        `/sales_invoices/${duplicated.id}.json`,
+        {
+          method: "PATCH",
+          body: JSON.stringify({
+            sales_invoice: { reference: machineCreditRef },
+          }),
+        }
+      );
+      updated = await dedupeDraftInvoicesByReference(machineCreditRef, updated);
+      try {
+        await dedupeDraftInvoicesByReference(legacyKenmerk, updated);
+      } catch {
+        /* ignore */
+      }
+    } catch (refErr) {
+      console.error(
+        "[moneybird] credit kenmerk zetten mislukt (credit bestaat al)",
+        duplicated.id,
+        refErr instanceof Error ? refErr.message : refErr
+      );
     }
 
     console.info(
       "[moneybird] full credit-concept aangemaakt",
       updated.id ?? duplicated.id,
-      machineCreditRef,
+      String(updated.reference ?? machineCreditRef),
       `van ${full.id}`,
       wasPaid ? "(betaalde order)" : "(niet-concept)"
     );
+
+    // Concept-credit = genoeg: reservering/aftrek meteen terug (niet wachten op verzenden).
+    try {
+      const { reverseShopifyOrderInventoryOnCreditOrCancel } = await import(
+        "@/lib/inventory-reservations"
+      );
+      await reverseShopifyOrderInventoryOnCreditOrCancel(sb!, id);
+    } catch (invErr) {
+      console.error(
+        "[moneybird] voorraad reverse na full credit:",
+        invErr instanceof Error ? invErr.message : invErr
+      );
+    }
+
     return {
       credited: true,
       invoiceId: full.id,
