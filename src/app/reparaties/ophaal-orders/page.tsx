@@ -140,7 +140,7 @@ function patchRegel(
   return prev.map((x) => (x.key === key ? { ...x, ...patch } : x));
 }
 
-type Mode = "list" | "keuze" | "terugbrengen" | "winkelafhaal";
+type Mode = "list" | "keuze" | "terugbrengen" | "winkelafhaal" | "zonder_vervolg";
 
 export default function OphaalOrdersPage() {
   const router = useRouter();
@@ -185,6 +185,7 @@ export default function OphaalOrdersPage() {
   const [meegenomenTerug, setMeegenomenTerug] = useState<
     Record<string, boolean>
   >({});
+  const [zonderVervolgFactuur, setZonderVervolgFactuur] = useState("");
 
   const loadList = useCallback(async () => {
     setLoading(true);
@@ -671,6 +672,40 @@ export default function OphaalOrdersPage() {
     }
   }
 
+  async function submitZonderVervolg() {
+    if (!selected) return;
+    setSaving(true);
+    setError(null);
+    setSuccessMsg(null);
+    try {
+      const res = await fetch(
+        `/api/reparaties/ophaal-orders/${selected.id}/zonder-vervolg`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            moneybird_invoice_number: zonderVervolgFactuur.trim() || undefined,
+          }),
+        }
+      );
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "Afronden mislukt");
+      setSuccessMsg(
+        zonderVervolgFactuur.trim()
+          ? "Ophaalorder afgerond zonder vervolg; Moneybird-factuur gekoppeld."
+          : "Ophaalorder afgerond zonder vervolg (geen factuur gekoppeld)."
+      );
+      setMode("list");
+      setSelected(null);
+      setZonderVervolgFactuur("");
+      await loadList();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Afronden mislukt");
+    } finally {
+      setSaving(false);
+    }
+  }
+
   return (
     <main className="min-h-[calc(100vh-4rem)] bg-white">
       <div className="mx-auto max-w-3xl px-4 py-8 sm:px-6">
@@ -695,7 +730,8 @@ export default function OphaalOrdersPage() {
         </div>
 
         <p className="mb-6 text-sm text-koopje-black/60">
-          Opgehaalde fietsen die wachten op terugbrengen of winkelafhaal.
+          Opgehaalde fietsen die wachten op terugbrengen, winkelafhaal, of
+          afronden zonder vervolg.
         </p>
 
         {error && (
@@ -869,6 +905,75 @@ export default function OphaalOrdersPage() {
                 className="rounded-xl border border-koopje-black/15 bg-white px-4 py-4 text-left font-medium text-koopje-black hover:border-koopje-orange"
               >
                 Fiets wordt opgehaald
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setZonderVervolgFactuur("");
+                  setMode("zonder_vervolg");
+                }}
+                className="rounded-xl border border-koopje-black/15 bg-white px-4 py-4 text-left font-medium text-koopje-black hover:border-koopje-orange sm:col-span-2"
+              >
+                Afronden zonder vervolg
+                <span className="mt-1 block text-xs font-normal text-koopje-black/55">
+                  Factuur is elders gemaakt — order naar afgeronde/geschiedenis,
+                  optioneel Moneybird-factuur koppelen.
+                </span>
+              </button>
+            </div>
+          </div>
+        )}
+
+        {mode === "zonder_vervolg" && selected && (
+          <div className="space-y-5">
+            <div>
+              <p className="font-medium text-koopje-black">
+                {selected.naam}{" "}
+                <span className="text-sm font-normal text-koopje-black/50">
+                  {selected.order_nummer}
+                </span>
+              </p>
+              <p className="mt-1 text-sm text-koopje-black/70">
+                {selected.producten}
+              </p>
+            </div>
+            <p className="rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-900">
+              De ophaal blijft bewaard in de klantgeschiedenis. Er wordt geen
+              terugbreng-order of winkelafhaal-offerte gemaakt. Optioneel kun je
+              een bestaande Moneybird-factuur koppelen.
+            </p>
+            <label className="block text-sm">
+              <span className="font-medium text-koopje-black">
+                Moneybird-factuur (optioneel)
+              </span>
+              <input
+                type="text"
+                value={zonderVervolgFactuur}
+                onChange={(e) => setZonderVervolgFactuur(e.target.value)}
+                placeholder="Bijv. 2026-0805"
+                className="mt-1 w-full rounded-xl border border-stone-200 px-3 py-2 text-sm outline-none focus:border-koopje-orange focus:ring-2 focus:ring-koopje-orange/20"
+              />
+              <span className="mt-1 block text-xs text-koopje-black/50">
+                Factuurnummer of Moneybird-id. Leeg laten = afronden zonder
+                factuurkoppeling.
+              </span>
+            </label>
+            <div className="flex flex-wrap gap-3">
+              <button
+                type="button"
+                disabled={saving}
+                onClick={() => void submitZonderVervolg()}
+                className="rounded-xl bg-koopje-orange px-4 py-2.5 text-sm font-semibold text-white hover:bg-koopje-orange/90 disabled:opacity-50"
+              >
+                {saving ? "Afronden…" : "Afronden zonder vervolg"}
+              </button>
+              <button
+                type="button"
+                disabled={saving}
+                onClick={() => setMode("keuze")}
+                className="rounded-xl border border-stone-200 px-4 py-2.5 text-sm text-koopje-black hover:bg-stone-50"
+              >
+                Terug
               </button>
             </div>
           </div>

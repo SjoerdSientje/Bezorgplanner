@@ -462,6 +462,49 @@ export async function fetchSalesInvoiceById(
   }
 }
 
+/**
+ * Zoek factuur op Moneybird-id (lang getal) of zichtbaar factuurnummer (bijv. 2026-0805).
+ */
+export async function findSalesInvoiceByInvoiceNumberOrId(
+  raw: string
+): Promise<MoneybirdSalesInvoice | null> {
+  const q = String(raw ?? "").trim();
+  if (!q) return null;
+
+  // Moneybird entity-id's zijn lange digits.
+  if (/^\d{10,}$/.test(q)) {
+    return fetchSalesInvoiceById(q);
+  }
+
+  const invoiceId = q.replace(/^#/, "").trim();
+  if (!invoiceId) return null;
+
+  for (const period of ["this_year", "previous_year"] as const) {
+    const filter = encodeURIComponent(`invoice_id:${invoiceId},period:${period}`);
+    try {
+      const list = await moneybirdFetch<MoneybirdSalesInvoice[]>(
+        `/sales_invoices.json?filter=${filter}&per_page=10`
+      );
+      const exact = (list ?? []).find(
+        (inv) => String(inv.invoice_id ?? "").trim() === invoiceId
+      );
+      if (exact?.id) {
+        return (await fetchSalesInvoiceById(String(exact.id))) ?? exact;
+      }
+      if (list?.[0]?.id) {
+        return (
+          (await fetchSalesInvoiceById(String(list[0].id))) ?? list[0] ?? null
+        );
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (msg.includes("Moneybird 404")) continue;
+      throw err;
+    }
+  }
+  return null;
+}
+
 async function findSalesInvoiceByReference(
   reference: string
 ): Promise<MoneybirdSalesInvoice | null> {

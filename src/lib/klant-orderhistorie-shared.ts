@@ -142,6 +142,9 @@ export function klantOrderTypeLabel(input: {
     if (type === "reparatie_ophalen" && via === "winkelafhaal") {
       return "Ophalen (winkelafhaal)";
     }
+    if (type === "reparatie_ophalen" && via === "zonder_vervolg") {
+      return "Ophalen (afgerond zonder vervolg)";
+    }
     if (type === "reparatie_ophalen") return "Ophalen";
     if (type === "reparatie_terugbrengen") return "Terugbrengen";
     if (type === "reparatie_deur") return "Reparatie aan huis";

@@ -30,6 +30,7 @@ import {
   createReparatieEstimate,
   moneybirdEstimateDisplayNumber,
   deleteReparatieEstimate,
+  findSalesInvoiceByInvoiceNumberOrId,
   sendReparatieSalesInvoice,
   upsertReparatieSalesInvoice,
   type ReparatieInvoiceLineInput,
@@ -820,4 +821,105 @@ export async function heropenWinkelafhaalNaarOphalen(
   if (error) throw new Error(error.message);
 
   return { order: updated };
+}
+
+/**
+ * Ophaal-wachtkamer afronden zonder terugbrengen/winkelafhaal.
+ * Bewaart ophaalgeschiedenis; optioneel Moneybird-factuur koppelen (elders gemaakt).
+ */
+export async function completeOphalenZonderVervolg(
+  supabase: SupabaseClient,
+  ownerEmail: string,
+  ophaalId: string,
+  body: Record<string, unknown> = {}
+) {
+  const src = await assertOphaalWachtkamerOrder(supabase, ownerEmail, ophaalId);
+
+  const invoiceRaw = String(
+    body.moneybird_invoice_id ?? body.moneybird_invoice_number ?? ""
+  ).trim();
+
+  let moneybirdInvoiceId: string | null = null;
+  let invoiceTotal: number | null = null;
+  if (invoiceRaw) {
+    const inv = await findSalesInvoiceByInvoiceNumberOrId(invoiceRaw);
+    if (!inv?.id) {
+      throw new Error(
+        `Moneybird-factuur niet gevonden voor “${invoiceRaw}”. Gebruik het factuurnummer (bijv. 2026-0805) of het Moneybird-id.`
+      );
+    }
+    moneybirdInvoiceId = String(inv.id);
+    const totalRaw =
+      (inv as { total_price_incl_tax?: string | number | null })
+        .total_price_incl_tax ?? inv.price_total;
+    const n = parseFloat(String(totalRaw ?? ""));
+    if (Number.isFinite(n) && n >= 0) {
+      invoiceTotal = Math.round(n * 100) / 100;
+    }
+  }
+
+  const nowIso = new Date().toISOString();
+  const bezorgdatum = new Date().toLocaleDateString("en-CA", {
+    timeZone: "Europe/Amsterdam",
+  });
+
+  const patch: Record<string, unknown> = {
+    status: "bezorgd",
+    afgerond_at: nowIso,
+    datum: bezorgdatum,
+    ophalen_afgehandeld_via: "zonder_vervolg",
+    moneybird_estimate_id: null,
+    moneybird_estimate_number: null,
+  };
+
+  if (moneybirdInvoiceId) {
+    patch.moneybird_invoice_id = moneybirdInvoiceId;
+    patch.reparatie_betaalwijze = "factuur";
+    if (invoiceTotal != null) {
+      patch.bestelling_totaal_prijs = invoiceTotal;
+      patch.al_betaald = invoiceTotal;
+      patch.te_betalen = 0;
+      patch.betaald = true;
+    }
+  }
+
+  const { data: updated, error } = await supabase
+    .from("orders")
+    .update(patch)
+    .eq("id", src.id)
+    .eq("owner_email", ownerEmail)
+    .select("*")
+    .single();
+  if (error) throw new Error(error.message);
+
+  let linkFactuur: string | null = null;
+  if (moneybirdInvoiceId) {
+    try {
+      const attached = await attachMoneybirdFactuurForOrder(
+        supabase,
+        {
+          id: String(updated.id),
+          order_nummer: updated.order_nummer as string | null,
+          source: updated.source as string | null,
+          type: updated.type as string | null,
+          mp_tags: (updated as { mp_tags?: string | null }).mp_tags ?? null,
+          moneybird_invoice_id: moneybirdInvoiceId,
+          link_factuur: null,
+        },
+        { force: true }
+      );
+      linkFactuur = attached.link;
+    } catch (attachErr) {
+      console.error(
+        "[ophalen-vervolg] factuur PDF koppelen (zonder vervolg):",
+        attachErr
+      );
+    }
+  }
+
+  return {
+    order: updated,
+    moneybirdInvoiceId,
+    linkFactuur,
+  };
 }
