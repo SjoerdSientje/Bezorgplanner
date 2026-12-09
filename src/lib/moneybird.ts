@@ -334,10 +334,31 @@ export async function ensureClearingPaymentIdAsInvoiceReference(
   const clearing = await fetchShopifyOrderClearingPayment(orderId);
   if (!clearing?.paymentId) return invoice ?? null;
 
-  let main = invoice?.id
-    ? invoice
-    : await findShopifyMainInvoice(orderId, supabase);
+  // Nooit add/credit/correctie-concepten hernoemen naar het payment-id
+  // (dat brak idempotency: volgende update zag de add-ref niet meer → nieuw concept).
+  const passedRef = String(invoice?.reference ?? "").trim();
+  if (isShopifyDerivedInvoiceReference(passedRef)) {
+    return findShopifyMainInvoice(orderId, supabase);
+  }
+
+  // Altijd de echte hoofdfactuur (lock), niet wat de laatste sync toevallig terugbracht.
+  let main = await findShopifyMainInvoice(orderId, supabase);
+  if (!main?.id && invoice?.id && !isShopifyDerivedInvoiceReference(passedRef)) {
+    main = invoice;
+  }
   if (!main?.id) return null;
+
+  // Lock-id wint: als `invoice` een ander concept is, niet dat kenmerk overschrijven.
+  if (invoice?.id && main.id !== invoice.id) {
+    console.info(
+      "[moneybird] kenmerk-upgrade skip — meegegeven factuur is niet hoofdfactuur",
+      invoice.id,
+      "hoofd",
+      main.id,
+      "order",
+      orderId
+    );
+  }
 
   const full = (await fetchSalesInvoiceById(main.id)) ?? main;
   const current = String(full.reference ?? "").trim();
@@ -411,11 +432,17 @@ async function findSalesInvoiceByReference(
   try {
     const filter = encodeURIComponent(`reference:${reference},period:this_year`);
     const list = await moneybirdFetch<MoneybirdSalesInvoice[]>(
-      `/sales_invoices.json?filter=${filter}&per_page=10`
+      `/sales_invoices.json?filter=${filter}&per_page=25`
     );
     if (!Array.isArray(list) || list.length === 0) return null;
-    const exact = list.find((inv) => String(inv.reference ?? "") === reference);
-    return exact ?? list[0] ?? null;
+    const exact = list.filter(
+      (inv) => String(inv.reference ?? "") === reference
+    );
+    if (exact.length === 0) return list[0] ?? null;
+    // Bij dubbele kenmerken (Klarna/PAY-bug): verkies verzonden/betaald boven concept.
+    const nonDraft = exact.find((inv) => !isDraftMoneybirdInvoice(inv));
+    if (nonDraft) return nonDraft;
+    return [...exact].sort((a, b) => String(a.id).localeCompare(String(b.id)))[0] ?? null;
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     if (msg.includes("Moneybird 404")) return null;
@@ -1935,13 +1962,34 @@ async function syncSalesInvoiceOnShopifyOrderUpdate(
     String(main?.reference ?? "").trim() ||
     shopifyReferenceForOrderId(shopifyOrderId);
 
-  // Missende hoofdfactuur (create timeout/lock): alsnog aanmaken op update.
+  // Missende hoofdfactuur (create timeout/lock): alsnog aanmaken op update —
+  // maar NOOIT als de lock al een invoice-id heeft (voorkomt Klarna-dubbelconcepten).
   if (!main) {
-    console.info(
-      "[moneybird] order update — geen hoofdfactuur, create alsnog",
-      shopifyOrderId
-    );
-    return createSalesInvoiceFromShopifyOrder(supabase, order);
+    const { data: lockRow } = await supabase
+      .from("moneybird_shopify_invoice_locks")
+      .select("moneybird_invoice_id")
+      .eq("shopify_order_id", shopifyOrderId)
+      .maybeSingle();
+    const lockedId = String(lockRow?.moneybird_invoice_id ?? "").trim();
+    if (lockedId) {
+      const byId = await fetchSalesInvoiceById(lockedId);
+      if (byId) {
+        main = byId;
+      } else {
+        console.warn(
+          "[moneybird] order update — lock-invoice niet fetchbaar, skip create",
+          shopifyOrderId,
+          lockedId
+        );
+        return null;
+      }
+    } else {
+      console.info(
+        "[moneybird] order update — geen hoofdfactuur, create alsnog",
+        shopifyOrderId
+      );
+      return createSalesInvoiceFromShopifyOrder(supabase, order);
+    }
   }
 
   const nextSnap = buildShopifyLineSnapshot(order);
@@ -1957,7 +2005,8 @@ async function syncSalesInvoiceOnShopifyOrderUpdate(
 
   const isDraft = isDraftMoneybirdInvoice(main);
 
-  // Onbetaald (concept of verzonden): hoofdfactuur in-place bijwerken.
+  // Onbetaald (concept of verzonden): ALLEEN hoofdfactuur bijwerken.
+  // Nooit add-/correctie-/extra-concepten — max. 1 factuur per onbetaalde order.
   if (shopifyUnpaid) {
     if (paymentOnly) {
       // Snapshot ongewijzigd ≠ factuur compleet. #6405: voorrekje ontbrak op factuur
@@ -2209,8 +2258,8 @@ async function createOrUpdateDeltaCorrectionInvoice(params: {
         body: JSON.stringify({
           sales_invoice: {
             contact_id: contact.id,
-            // Zichtbaar kenmerk verwijst naar hoofdfactuur.
-            reference: kenmerk,
+            // Machine-ref houden (idempotent); zichtbare tekst zit in de regel.
+            reference: machineRef,
             details_attributes: [...destroyOld, detail],
           },
         }),
@@ -2219,7 +2268,7 @@ async function createOrUpdateDeltaCorrectionInvoice(params: {
     console.info(
       "[moneybird] correctie-concept bijgewerkt",
       updated.id,
-      kenmerk,
+      machineRef,
       `€${deltaIncl.toFixed(2)}`
     );
     return updated;
@@ -2232,7 +2281,6 @@ async function createOrUpdateDeltaCorrectionInvoice(params: {
       body: JSON.stringify({
         sales_invoice: {
           contact_id: contact.id,
-          // Eerst machine-ref voor race-dedupe, daarna kenmerk zetten.
           reference: machineRef,
           currency: "EUR",
           prices_are_incl_tax: false,
@@ -2242,39 +2290,19 @@ async function createOrUpdateDeltaCorrectionInvoice(params: {
     }
   );
 
-  // Race: parallelle webhook kan net ook ge-POSTed hebben → ontdubbel op reference.
-  const deduped = await dedupeDraftInvoicesByReference(machineRef, created);
-  let finalInv = deduped;
-  if (deduped?.id && String(deduped.reference ?? "") !== kenmerk) {
-    try {
-      finalInv = await moneybirdFetch<MoneybirdSalesInvoice>(
-        `/sales_invoices/${deduped.id}.json`,
-        {
-          method: "PATCH",
-          body: JSON.stringify({
-            sales_invoice: { reference: kenmerk },
-          }),
-        }
-      );
-    } catch (err) {
-      console.warn(
-        "[moneybird] correctie kenmerk zetten mislukt",
-        deduped.id,
-        err instanceof Error ? err.message : err
-      );
-    }
-  }
+  // Race: parallelle webhook kan net ook ge-POSTed hebben → ontdubbel.
+  const finalInv = await dedupeDraftInvoicesByReference(machineRef, created);
   console.info(
     "[moneybird] correctie-concept aangemaakt",
     finalInv.id ?? created.id,
-    kenmerk,
+    machineRef,
     `€${deltaIncl.toFixed(2)}`,
-    `(abs €${absIncl.toFixed(2)})`
+    `(abs €${absIncl.toFixed(2)}; label ${kenmerk})`
   );
   return finalInv;
 }
 
-/** Bij parallelle creates met dezelfde reference: houd de oudste concept, verwijder rest. */
+/** Bij parallelle creates met dezelfde reference: houd 1 factuur, verwijder rest-concepten. */
 async function dedupeDraftInvoicesByReference(
   reference: string,
   preferred: MoneybirdSalesInvoice
@@ -2289,11 +2317,15 @@ async function dedupeDraftInvoicesByReference(
     );
     if (matches.length <= 1) return preferred;
 
+    // Verkies: non-draft → preferred → oudste id
+    const nonDraft = matches.find((inv) => !isDraftMoneybirdInvoice(inv));
+    const preferredMatch = matches.find((inv) => inv.id === preferred.id);
     const sorted = [...matches].sort((a, b) =>
       String(a.id).localeCompare(String(b.id))
     );
-    const keep = sorted[0]!;
-    for (const extra of sorted.slice(1)) {
+    const keep = nonDraft ?? preferredMatch ?? sorted[0]!;
+
+    for (const extra of matches) {
       if (!extra.id || extra.id === keep.id) continue;
       if (!isDraftMoneybirdInvoice(extra)) continue;
       try {
@@ -2301,7 +2333,7 @@ async function dedupeDraftInvoicesByReference(
           method: "DELETE",
         });
         console.warn(
-          "[moneybird] dubbele correctie/add concept verwijderd",
+          "[moneybird] dubbele concept verwijderd",
           extra.id,
           reference,
           `(keep ${keep.id})`
@@ -2530,25 +2562,28 @@ async function createPartialCreditFromRemovals(
     };
   });
 
-  const updated = await moneybirdFetch<MoneybirdSalesInvoice>(
+  // Houd machine-ref vast (idempotent). Zichtbare "correctie factuur …" zat
+  // eerder als kenmerk → parallelle webhooks zagen 'm niet meer en maakten dubbels.
+  let updated = await moneybirdFetch<MoneybirdSalesInvoice>(
     `/sales_invoices/${full.id}.json`,
     {
       method: "PATCH",
       body: JSON.stringify({
         sales_invoice: {
-          reference: kenmerk,
+          reference: machineRef,
           details_attributes: [...destroyOld, ...creditDetails],
         },
       }),
     }
   );
+  updated = await dedupeDraftInvoicesByReference(machineRef, updated);
 
   console.info(
     "[moneybird] credit-conceptfactuur aangemaakt",
     updated.id ?? full.id,
-    kenmerk,
+    machineRef,
     `van hoofdfactuur ${mainId}`,
-    `(machine ${machineRef})`
+    `(zichtbaar ${kenmerk})`
   );
   return updated;
 }
@@ -2598,15 +2633,17 @@ export async function creditSalesInvoiceForShopifyOrderFullRefund(
     };
   }
 
+  // Vaste machine-reference — NOOIT overschrijven naar "correctie factuur …"
+  // (dat brak idempotency: orders/cancelled + refunds/create maakten 2 credits, zie #6634 Julio).
   const machineCreditRef = shopifyFullCreditReference(id);
-  const kenmerk = correctionKenmerkForMainInvoice(full);
+  const legacyKenmerk = correctionKenmerkForMainInvoice(full);
   const existingCredit =
     (await findSalesInvoiceByReference(machineCreditRef)) ??
-    (await findSalesInvoiceByReference(kenmerk));
+    (await findSalesInvoiceByReference(legacyKenmerk));
   if (existingCredit?.id) {
     console.info(
       "[moneybird] full credit bestaat al",
-      existingCredit.reference ?? kenmerk,
+      existingCredit.reference ?? machineCreditRef,
       existingCredit.id
     );
     return {
@@ -2617,7 +2654,78 @@ export async function creditSalesInvoiceForShopifyOrderFullRefund(
     };
   }
 
+  // Extra race-lock: cancel + void + refunds/create raken vaak tegelijk.
+  // FAIL CLOSED: zonder lock GEEN tweede credit aanmaken (vorige "fix" faalde
+  // precies hier — bij lock-fout werd toch gedupliceerd).
+  const creditLockKey = `${id}__credit_full`;
+  let creditLock: "acquired" | "existing" | "unavailable" = "unavailable";
+  let sb: ReturnType<typeof createServerSupabaseClient>;
   try {
+    sb = createServerSupabaseClient();
+  } catch (lockErr) {
+    console.error(
+      "[moneybird] full-credit: geen supabase — abort (geen credit)",
+      lockErr instanceof Error ? lockErr.message : lockErr
+    );
+    return {
+      credited: false,
+      invoiceId: full.id,
+      skipped: "credit_lock_unavailable",
+      error: "supabase_unavailable_for_credit_lock",
+    };
+  }
+
+  creditLock = await acquireMoneybirdShopifyInvoiceLock(sb, creditLockKey);
+  if (creditLock === "unavailable") {
+    console.error(
+      "[moneybird] full-credit lock unavailable — abort (geen credit)",
+      machineCreditRef
+    );
+    return {
+      credited: false,
+      invoiceId: full.id,
+      skipped: "credit_lock_unavailable",
+      error: "credit_lock_unavailable",
+    };
+  }
+  if (creditLock === "existing") {
+    const waited =
+      (await findSalesInvoiceByReferenceWithRetry(machineCreditRef, 8, 200)) ??
+      (await findSalesInvoiceByReference(legacyKenmerk));
+    if (waited?.id) {
+      return {
+        credited: false,
+        invoiceId: full.id,
+        creditInvoiceId: waited.id,
+        skipped: "credit_exists_lock",
+      };
+    }
+    // Lock bestaat al (andere worker bezig of klaar). Geen 2e duplicate_credit.
+    console.warn(
+      "[moneybird] full-credit lock bezet — skip create",
+      machineCreditRef
+    );
+    return {
+      credited: false,
+      invoiceId: full.id,
+      skipped: "credit_lock_busy",
+    };
+  }
+
+  try {
+    // Nogmaals check na lock (andere worker kan net klaar zijn).
+    const again =
+      (await findSalesInvoiceByReference(machineCreditRef)) ??
+      (await findSalesInvoiceByReference(legacyKenmerk));
+    if (again?.id) {
+      return {
+        credited: false,
+        invoiceId: full.id,
+        creditInvoiceId: again.id,
+        skipped: "credit_exists",
+      };
+    }
+
     const duplicated = await moneybirdFetch<MoneybirdSalesInvoice>(
       `/sales_invoices/${full.id}/duplicate_creditinvoice.json`,
       {
@@ -2633,20 +2741,30 @@ export async function creditSalesInvoiceForShopifyOrderFullRefund(
       };
     }
 
-    const updated = await moneybirdFetch<MoneybirdSalesInvoice>(
+    // Direct machine-ref zetten (zichtbare tekst zit al in creditregels).
+    let updated = await moneybirdFetch<MoneybirdSalesInvoice>(
       `/sales_invoices/${duplicated.id}.json`,
       {
         method: "PATCH",
         body: JSON.stringify({
-          sales_invoice: { reference: kenmerk },
+          sales_invoice: { reference: machineCreditRef },
         }),
       }
     );
 
+    updated = await dedupeDraftInvoicesByReference(machineCreditRef, updated);
+
+    // Legacy-kenmerk-duplicaten (oude bug) ook opruimen als die als concept bestaan.
+    try {
+      await dedupeDraftInvoicesByReference(legacyKenmerk, updated);
+    } catch {
+      /* ignore */
+    }
+
     console.info(
       "[moneybird] full credit-concept aangemaakt",
       updated.id ?? duplicated.id,
-      kenmerk,
+      machineCreditRef,
       `van ${full.id}`,
       wasPaid ? "(betaalde order)" : "(niet-concept)"
     );
@@ -2659,6 +2777,24 @@ export async function creditSalesInvoiceForShopifyOrderFullRefund(
     const msg = err instanceof Error ? err.message : String(err);
     console.error("[moneybird] full credit mislukt", full.id, msg);
     return { credited: false, invoiceId: full.id, error: msg };
+  } finally {
+    if (creditLock === "acquired") {
+      try {
+        // Lock-rij behouden als idempotency-marker (invoice-id van credit).
+        // Geen release: voorkomt 2e credit bij parallelle webhook.
+        const creditId = (
+          await findSalesInvoiceByReference(machineCreditRef)
+        )?.id;
+        if (creditId) {
+          await storeMoneybirdShopifyInvoiceId(sb!, creditLockKey, creditId);
+        } else {
+          // Create mislukt: lock vrijgeven zodat een retry wél mag.
+          await releaseMoneybirdShopifyInvoiceLock(sb!, creditLockKey);
+        }
+      } catch {
+        /* ignore */
+      }
+    }
   }
 }
 
@@ -2770,6 +2906,15 @@ export async function createSalesInvoiceFromShopifyOrder(
     if (storedId) {
       const byId = await fetchSalesInvoiceById(storedId);
       if (byId) return byId;
+      // Lock wijst al naar een factuur-id: NOOIT releasen/reclaimen.
+      // Tijdelijke Moneybird-fetchfouten veroorzaakten anders een 2e hoofdfactuur
+      // met hetzelfde Klarna/PAY-kenmerk (zie o.a. #6571 Heupner).
+      console.warn(
+        "[moneybird] lock heeft invoice-id maar fetch faalde — skip create (geen reclaim)",
+        reference,
+        storedId
+      );
+      return null;
     }
 
     const ageMs = lockRow?.created_at
@@ -2794,9 +2939,9 @@ export async function createSalesInvoiceFromShopifyOrder(
       return null;
     }
 
-    // Lock ouder dan 5 min zonder factuur → reclaim.
+    // Lock ouder dan 5 min ZONDER invoice-id → reclaim (create crashte eerder).
     console.warn(
-      "[moneybird] stale invoice lock zonder factuur — release + retry",
+      "[moneybird] stale invoice lock zonder factuur-id — release + retry",
       reference,
       `age=${Math.round(ageMs / 1000)}s`
     );
@@ -2866,6 +3011,11 @@ export async function createSalesInvoiceFromShopifyOrder(
       body: JSON.stringify(payload),
     });
 
+    // Race/Klarna: parallelle creates met hetzelfde kenmerk → houd oudste, wis rest-concepten.
+    if (created?.id && reference) {
+      created = await dedupeDraftInvoicesByReference(reference, created);
+    }
+
     // Verifieer dat alle Shopify-regels op de factuur staan (Moneybird/race kan regels droppen).
     const missingAfterCreate = shopifyLinesMissingFromInvoice(order, created.details);
     if (missingAfterCreate.length > 0 && created.id && details.length > 0) {
@@ -2908,7 +3058,29 @@ export async function createSalesInvoiceFromShopifyOrder(
   } finally {
     if (created?.id) {
       if (lock === "acquired") {
-        await storeMoneybirdShopifyInvoiceId(supabase, shopifyOrderId, created.id);
+        await storeMoneybirdShopifyInvoiceId(
+          supabase,
+          shopifyOrderId,
+          created.id
+        );
+      } else {
+        // Lock unavailable (RLS/netwerk) of race: mapping tóch best-effort zetten
+        // zodat latere updates niet opnieuw creëren.
+        try {
+          await supabase.from("moneybird_shopify_invoice_locks").upsert(
+            {
+              shopify_order_id: shopifyOrderId,
+              moneybird_invoice_id: created.id,
+            },
+            { onConflict: "shopify_order_id" }
+          );
+        } catch (mapErr) {
+          console.warn(
+            "[moneybird] lock mapping upsert mislukt",
+            shopifyOrderId,
+            mapErr instanceof Error ? mapErr.message : mapErr
+          );
+        }
       }
     } else if (lock === "acquired") {
       await releaseMoneybirdShopifyInvoiceLock(supabase, shopifyOrderId);
