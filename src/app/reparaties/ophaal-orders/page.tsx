@@ -689,6 +689,7 @@ export default function OphaalOrdersPage() {
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             moneybird_invoice_number: zonderVervolgFactuur.trim() || undefined,
+            achtergrondverhaal: achtergrondverhaal.trim() || null,
           }),
         }
       );
@@ -702,6 +703,7 @@ export default function OphaalOrdersPage() {
       setMode("list");
       setSelected(null);
       setZonderVervolgFactuur("");
+      setAchtergrondverhaal("");
       await loadList();
     } catch (e) {
       setError(e instanceof Error ? e.message : "Afronden mislukt");
@@ -939,8 +941,21 @@ export default function OphaalOrdersPage() {
             <p className="rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-900">
               De ophaal blijft bewaard in de klantgeschiedenis. Er wordt geen
               terugbreng-order of winkelafhaal-offerte gemaakt. Optioneel kun je
-              een bestaande Moneybird-factuur koppelen.
+              een bestaande Moneybird-factuur koppelen en het achtergrondverhaal
+              aanvullen.
             </p>
+            <label className="block text-sm">
+              <span className="font-medium text-koopje-black">
+                Achtergrondverhaal
+              </span>
+              <textarea
+                value={achtergrondverhaal}
+                onChange={(e) => setAchtergrondverhaal(e.target.value)}
+                rows={4}
+                placeholder="Optioneel bijwerken vóór afronden"
+                className="mt-1 w-full rounded-xl border border-stone-200 px-3 py-2 text-sm outline-none focus:border-koopje-orange focus:ring-2 focus:ring-koopje-orange/20"
+              />
+            </label>
             <label className="block text-sm">
               <span className="font-medium text-koopje-black">
                 Moneybird-factuur (optioneel)
@@ -973,6 +988,7 @@ export default function OphaalOrdersPage() {
                   setMode("list");
                   setSelected(null);
                   setZonderVervolgFactuur("");
+                  setAchtergrondverhaal("");
                 }}
                 className="rounded-xl border border-stone-200 px-4 py-2.5 text-sm text-koopje-black hover:bg-stone-50"
               >

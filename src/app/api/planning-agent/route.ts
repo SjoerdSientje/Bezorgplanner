@@ -418,7 +418,7 @@ function toolDefs(): OpenAI.Chat.Completions.ChatCompletionTool[] {
       function: {
         name: "ophalen_zonder_vervolg",
         description:
-          "Rond een ophaal-order in de wachtkamer af zonder terugbrengen/winkelafhaal (zoals knop 'afronden zonder vervolg'). Optioneel Moneybird-factuurnummer/id koppelen. Alleen na bevestiging.",
+          "Rond een ophaal-order in de wachtkamer af zonder terugbrengen/winkelafhaal (zoals knop 'afronden zonder vervolg'). Optioneel Moneybird-factuurnummer/id koppelen en/of achtergrondverhaal bijwerken. Alleen na bevestiging.",
         parameters: {
           type: "object",
           properties: {
@@ -434,6 +434,11 @@ function toolDefs(): OpenAI.Chat.Completions.ChatCompletionTool[] {
               type: "string",
               description:
                 "Optioneel factuurnummer (bijv. 2026-0805) of Moneybird-id om te koppelen",
+            },
+            achtergrondverhaal: {
+              type: "string",
+              description:
+                "Optioneel: volledig achtergrondverhaal om op de ophaalorder te zetten",
             },
           },
         },
@@ -1932,6 +1937,7 @@ async function handleOphalenZonderVervolg(
     order_nummer?: string;
     order_id?: string;
     moneybird_invoice_id?: string;
+    achtergrondverhaal?: string;
   };
   try {
     args = JSON.parse(rawArgs);
@@ -1945,12 +1951,17 @@ async function handleOphalenZonderVervolg(
   }
 
   const invoiceRaw = String(args.moneybird_invoice_id ?? "").trim();
+  const body: Record<string, unknown> = {};
+  if (invoiceRaw) body.moneybird_invoice_id = invoiceRaw;
+  if (args.achtergrondverhaal !== undefined) {
+    body.achtergrondverhaal = args.achtergrondverhaal;
+  }
   try {
     const result = await completeOphalenZonderVervolg(
       supabase,
       ownerEmail,
       order.id,
-      invoiceRaw ? { moneybird_invoice_id: invoiceRaw } : {}
+      body
     );
     return JSON.stringify({
       ok: true,

@@ -863,6 +863,11 @@ export async function completeOphalenZonderVervolg(
     timeZone: "Europe/Amsterdam",
   });
 
+  const achtergrond =
+    body.achtergrondverhaal !== undefined
+      ? String(body.achtergrondverhaal ?? "").trim() || null
+      : undefined;
+
   const patch: Record<string, unknown> = {
     status: "bezorgd",
     afgerond_at: nowIso,
@@ -871,6 +876,10 @@ export async function completeOphalenZonderVervolg(
     moneybird_estimate_id: null,
     moneybird_estimate_number: null,
   };
+
+  if (achtergrond !== undefined) {
+    patch.achtergrondverhaal = achtergrond;
+  }
 
   if (moneybirdInvoiceId) {
     patch.moneybird_invoice_id = moneybirdInvoiceId;

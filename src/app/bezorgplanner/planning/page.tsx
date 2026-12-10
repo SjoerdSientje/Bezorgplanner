@@ -13,10 +13,6 @@ import {
   orderLegNummerValue,
   segmentsFromOrderLegs,
 } from "@/lib/depot-stops";
-import {
-  FetchTimeoutError,
-  fetchJsonWithTimeout,
-} from "@/lib/fetch-timeout";
 
 const PLANNING_HEADERS = [
   "Order nummer",
@@ -414,36 +410,29 @@ function PlanningTabel({
 export default function PlanningPage() {
   const [rows, setRows] = useState<PlanningRow[]>([]);
   const [loading, setLoading] = useState(true);
-  const [loadError, setLoadError] = useState<string | null>(null);
+  const planningFetchGen = useRef(0);
 
   const fetchPlanning = useCallback(async () => {
+    const gen = ++planningFetchGen.current;
     setLoading(true);
-    setLoadError(null);
-    try {
-      const { ok, data } = await fetchJsonWithTimeout<{
-        rows?: PlanningRow[];
-        error?: string;
-      }>(`/api/planning?t=${Date.now()}`, {
-        cache: "no-store",
-        timeoutMs: 20_000,
-      });
-      if (!ok) {
-        setRows([]);
-        setLoadError(data.error || "Planning laden mislukt.");
+    for (;;) {
+      if (gen !== planningFetchGen.current) return;
+      try {
+        const res = await fetch(`/api/planning?t=${Date.now()}`, { cache: "no-store" });
+        if (gen !== planningFetchGen.current) return;
+        if (!res.ok) {
+          await new Promise((r) => setTimeout(r, 2000));
+          continue;
+        }
+        const data = await res.json();
+        if (gen !== planningFetchGen.current) return;
+        setRows(data.rows ?? []);
+        setLoading(false);
         return;
+      } catch {
+        if (gen !== planningFetchGen.current) return;
+        await new Promise((r) => setTimeout(r, 2000));
       }
-      setRows(data.rows ?? []);
-    } catch (e) {
-      setRows([]);
-      setLoadError(
-        e instanceof FetchTimeoutError
-          ? e.message
-          : e instanceof Error
-            ? e.message
-            : "Planning laden mislukt."
-      );
-    } finally {
-      setLoading(false);
     }
   }, []);
 
@@ -470,7 +459,10 @@ export default function PlanningPage() {
 
 
   useEffect(() => {
-    fetchPlanning();
+    void fetchPlanning();
+    return () => {
+      planningFetchGen.current += 1;
+    };
   }, [fetchPlanning]);
 
   // Auto-refresh bij terugkeer naar tab — max 1× per 60s (niet bij elke focus).
@@ -576,18 +568,6 @@ export default function PlanningPage() {
 
           {loading ? (
             <p className="text-sm text-koopje-black/60">Laden…</p>
-          ) : loadError ? (
-            <div className="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800">
-              <p className="font-medium">Kon planning niet laden</p>
-              <p className="mt-1 text-red-700/80">{loadError}</p>
-              <button
-                type="button"
-                onClick={() => void fetchPlanning()}
-                className="mt-3 rounded-lg bg-koopje-orange px-3 py-1.5 text-sm font-medium text-white hover:bg-koopje-orange/90"
-              >
-                Opnieuw proberen
-              </button>
-            </div>
           ) : grouped.length === 0 ? (
             <p className="text-sm text-koopje-black/60">
               Geen planning. Keur eerst de planning goed op Ritjes voor vandaag.
