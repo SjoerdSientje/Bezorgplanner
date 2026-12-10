@@ -39,6 +39,10 @@ import {
   updateSavedRouteNaam,
 } from "@/lib/route-vertrektijden";
 import {
+  FetchTimeoutError,
+  fetchJsonWithTimeout,
+} from "@/lib/fetch-timeout";
+import {
   orderLegNummerValue,
   segmentsFromOrderLegs,
 } from "@/lib/depot-stops";
@@ -81,6 +85,7 @@ function extractPhoneFromBelLink(value: string): string | null {
 export default function RitjesVandaagPage() {
   const [orders, setOrders] = useState<RitjesOrderFromApi[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<"alle" | "sjoerd" | "morgen">("alle");
   // Verhoog dit ALLEEN na een echte server-fetch zodat EditableSheetTable zijn waarden reset.
   // Cel-edits mogen dit NIET verhogen (dat veroorzaakt de page-flash).
@@ -93,13 +98,31 @@ export default function RitjesVandaagPage() {
 
   const fetchRitjes = useCallback(async () => {
     setLoading(true);
+    setLoadError(null);
     try {
-      const res = await fetch(`/api/ritjes-vandaag?t=${Date.now()}`, { cache: "no-store" });
-      const data = await res.json();
+      const { ok, data } = await fetchJsonWithTimeout<{
+        orders?: RitjesOrderFromApi[];
+        error?: string;
+      }>(`/api/ritjes-vandaag?t=${Date.now()}`, {
+        cache: "no-store",
+        timeoutMs: 20_000,
+      });
+      if (!ok) {
+        setOrders([]);
+        setLoadError(data.error || "Ritjes laden mislukt.");
+        return;
+      }
       setOrders(sortRitjesOrdersNewestFirst(data.orders ?? []));
       setTableResetKey((k) => k + 1); // tabel resetten na echte fetch
-    } catch {
+    } catch (e) {
       setOrders([]);
+      setLoadError(
+        e instanceof FetchTimeoutError
+          ? e.message
+          : e instanceof Error
+            ? e.message
+            : "Ritjes laden mislukt."
+      );
     } finally {
       setLoading(false);
     }
@@ -699,6 +722,18 @@ export default function RitjesVandaagPage() {
 
           {loading ? (
             <p className="text-sm text-koopje-black/60">Laden…</p>
+          ) : loadError ? (
+            <div className="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800">
+              <p className="font-medium">Kon ritjes niet laden</p>
+              <p className="mt-1 text-red-700/80">{loadError}</p>
+              <button
+                type="button"
+                onClick={() => void fetchRitjes()}
+                className="mt-3 rounded-lg bg-koopje-orange px-3 py-1.5 text-sm font-medium text-white hover:bg-koopje-orange/90"
+              >
+                Opnieuw proberen
+              </button>
+            </div>
           ) : activeTab === "alle" ? (
             <div className="space-y-8">
               <section>

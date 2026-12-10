@@ -5,6 +5,42 @@ const supabaseAnonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!;
 
 export const supabase = createClient(supabaseUrl, supabaseAnonKey);
 
+const SUPABASE_FETCH_TIMEOUT_MS = 12_000;
+
+/**
+ * fetch met harde timeout — voorkomt dat API-routes (en dus UI) oneindig blijven hangen
+ * als PostgREST/DB niet antwoordt.
+ */
+function supabaseFetch(
+  input: RequestInfo | URL,
+  init?: RequestInit,
+  timeoutMs: number = SUPABASE_FETCH_TIMEOUT_MS
+): Promise<Response> {
+  const ctrl = new AbortController();
+  const userSignal = init?.signal;
+  const onAbort = () => ctrl.abort();
+  if (userSignal) {
+    if (userSignal.aborted) ctrl.abort();
+    else userSignal.addEventListener("abort", onAbort, { once: true });
+  }
+  let timedOut = false;
+  const timer = setTimeout(() => {
+    timedOut = true;
+    ctrl.abort();
+  }, timeoutMs);
+  return fetch(input, { ...init, cache: "no-store", signal: ctrl.signal })
+    .catch((err) => {
+      if (timedOut) {
+        throw new Error(`Supabase request timed out after ${timeoutMs}ms`);
+      }
+      throw err;
+    })
+    .finally(() => {
+      clearTimeout(timer);
+      userSignal?.removeEventListener("abort", onAbort);
+    });
+}
+
 /**
  * Maak een Supabase server-client die Next.js fetch-caching omzeilt.
  * Next.js 14 cachet intern alle fetch()-aanroepen; door cache:'no-store'
@@ -16,8 +52,7 @@ export function createServerSupabaseClient() {
     process.env.SUPABASE_SERVICE_ROLE_KEY ?? process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!;
   return createClient(url, key, {
     global: {
-      fetch: (input: RequestInfo | URL, init?: RequestInit) =>
-        fetch(input, { ...init, cache: "no-store" }),
+      fetch: supabaseFetch,
     },
   });
 }

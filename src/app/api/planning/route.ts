@@ -3,8 +3,10 @@ import { createServerSupabaseClient } from "@/lib/supabase";
 import { requireAccountEmail } from "@/lib/account";
 import { isMpPausedForOwner } from "@/lib/mp-pause";
 import { rollForwardPastPlanningSlots } from "@/lib/planning-promote";
+import { withTimeout } from "@/lib/fetch-timeout";
 
 export const dynamic = "force-dynamic";
+export const maxDuration = 30;
 
 /**
  * GET /api/planning
@@ -14,7 +16,12 @@ export async function GET(request: NextRequest) {
   try {
     const ownerEmail = requireAccountEmail(request);
     const supabase = createServerSupabaseClient();
-    await rollForwardPastPlanningSlots(ownerEmail, supabase as any);
+    await withTimeout(
+      rollForwardPastPlanningSlots(ownerEmail, supabase as any),
+      2500,
+      0,
+      "planning rollForward"
+    );
 
     const PLANNING_ORDER_SELECT = [
       "id",
@@ -44,16 +51,30 @@ export async function GET(request: NextRequest) {
       "email",
     ].join(", ");
 
-    const [mpPaused, slotsResult] = await Promise.all([
-      isMpPausedForOwner(supabase, ownerEmail),
-      supabase
-        .from("planning_slots")
-        .select("id, datum, volgorde, aankomsttijd, tijd_opmerking, status, order_id")
-        .eq("owner_email", ownerEmail)
-        .neq("status", "afgerond")
-        .order("datum", { ascending: true })
-        .order("volgorde", { ascending: true }),
-    ]);
+    const slotsBundle = await withTimeout(
+      Promise.all([
+        isMpPausedForOwner(supabase, ownerEmail),
+        supabase
+          .from("planning_slots")
+          .select("id, datum, volgorde, aankomsttijd, tijd_opmerking, status, order_id")
+          .eq("owner_email", ownerEmail)
+          .neq("status", "afgerond")
+          .order("datum", { ascending: true })
+          .order("volgorde", { ascending: true }),
+      ]),
+      15_000,
+      null,
+      "planning slots query"
+    );
+
+    if (!slotsBundle) {
+      return NextResponse.json(
+        { error: "Database reageert niet. Probeer opnieuw." },
+        { status: 503 }
+      );
+    }
+
+    const [mpPaused, slotsResult] = slotsBundle;
 
     const { data: slots, error: slotsErr } = slotsResult;
     if (slotsErr) {
@@ -70,11 +91,27 @@ export async function GET(request: NextRequest) {
     }
 
     const orderIds = slotList.map((s: { order_id: string }) => s.order_id);
-    const { data: ordersData, error: ordersErr } = await supabase
-      .from("orders")
-      .select(PLANNING_ORDER_SELECT)
-      .eq("owner_email", ownerEmail)
-      .in("id", orderIds);
+    const ordersResult = await withTimeout(
+      Promise.resolve(
+        supabase
+          .from("orders")
+          .select(PLANNING_ORDER_SELECT)
+          .eq("owner_email", ownerEmail)
+          .in("id", orderIds)
+      ),
+      15_000,
+      null,
+      "planning orders query"
+    );
+
+    if (!ordersResult) {
+      return NextResponse.json(
+        { error: "Database reageert niet. Probeer opnieuw." },
+        { status: 503 }
+      );
+    }
+
+    const { data: ordersData, error: ordersErr } = ordersResult;
 
     if (ordersErr) {
       console.error("[api/planning] orders", ordersErr);

@@ -6,8 +6,10 @@ import { requireAccountEmail } from "@/lib/account";
 import { filterOutPausedMpOrders, isMpPausedForOwner } from "@/lib/mp-pause";
 import { repairCompletedOrdersWithWrongStatus } from "@/lib/order-completion";
 import { rollForwardPastPlanningSlots } from "@/lib/planning-promote";
+import { withTimeout } from "@/lib/fetch-timeout";
 
 export const dynamic = "force-dynamic";
+export const maxDuration = 30;
 
 /** Kolommen die Ritjes/Alle ritten/Lijst Sjoerd nodig hebben — geen select("*"). */
 const RITJES_ORDER_SELECT = [
@@ -56,26 +58,45 @@ export async function GET(request: NextRequest) {
     const ownerEmail = requireAccountEmail(request);
     const supabase = createServerSupabaseClient();
 
-    // Repair + roll-forward eerst (muterend), daarna reads parallel.
-    await Promise.all([
-      repairCompletedOrdersWithWrongStatus(supabase, ownerEmail),
-      rollForwardPastPlanningSlots(ownerEmail, supabase as any),
-    ]);
+    // Maintenance mag de pagina nooit blokkeren als Supabase traag/hangt.
+    await withTimeout(
+      Promise.all([
+        repairCompletedOrdersWithWrongStatus(supabase, ownerEmail),
+        rollForwardPastPlanningSlots(ownerEmail, supabase as any),
+      ]),
+      2500,
+      [0, 0] as [number, number],
+      "ritjes-vandaag maintenance"
+    );
 
-    const [mpPaused, ordersResult, planningResult] = await Promise.all([
-      isMpPausedForOwner(supabase, ownerEmail),
-      supabase
-        .from("orders")
-        .select(RITJES_ORDER_SELECT)
-        .eq("owner_email", ownerEmail)
-        .eq("status", "ritjes_vandaag")
-        .is("afgerond_at", null),
-      supabase
-        .from("planning_slots")
-        .select("order_id, datum")
-        .eq("owner_email", ownerEmail)
-        .neq("status", "afgerond"),
-    ]);
+    const queryBundle = await withTimeout(
+      Promise.all([
+        isMpPausedForOwner(supabase, ownerEmail),
+        supabase
+          .from("orders")
+          .select(RITJES_ORDER_SELECT)
+          .eq("owner_email", ownerEmail)
+          .eq("status", "ritjes_vandaag")
+          .is("afgerond_at", null),
+        supabase
+          .from("planning_slots")
+          .select("order_id, datum")
+          .eq("owner_email", ownerEmail)
+          .neq("status", "afgerond"),
+      ]),
+      15_000,
+      null,
+      "ritjes-vandaag queries"
+    );
+
+    if (!queryBundle) {
+      return NextResponse.json(
+        { error: "Database reageert niet. Probeer opnieuw." },
+        { status: 503 }
+      );
+    }
+
+    const [mpPaused, ordersResult, planningResult] = queryBundle;
 
     const { data: dataRaw, error } = ordersResult;
     if (error) {
