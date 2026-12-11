@@ -20,7 +20,12 @@ import {
   markOrderDeducted,
   type LineItemForDeduction,
 } from "@/lib/inventory";
-import { AUTO_FINALIZE_INVOICE_BELOW_EUR, shopifyOrderBillableTotalIncl } from "@/lib/moneybird";
+import {
+  AUTO_FINALIZE_INVOICE_BELOW_EUR,
+  fetchSalesInvoiceById,
+  isDraftMoneybirdInvoice,
+  shopifyOrderBillableTotalIncl,
+} from "@/lib/moneybird";
 import { loadProductDefaultItemsRules } from "@/lib/product-rules-server";
 import {
   netShopifyLineItemsForInventory,
@@ -55,6 +60,28 @@ export type InventoryReservationOrderView = {
   customerPhone: string | null;
   /** Live uit orders (ritjes): datum_opmerking (voorkeursdatum), anders planning-datum. */
   voorkeursdatum: string | null;
+  /** Moment waarop de reservering is aangemaakt. */
+  reservationCreatedAt: string | null;
+  /** Live orders.status (null als order niet gevonden). */
+  orderStatus: string | null;
+  /** True als orders.status === ritjes_vandaag. */
+  inRitjesVandaag: boolean;
+  /**
+   * ISO-tijdstip: sinds wanneer de order in ritjes zit (bij inRitjes)
+   * of sinds wanneer die (bij benadering) niet meer in ritjes zit.
+   */
+  ritjesSinceAt: string | null;
+  /** Datum+tijd t.o.v. ritjesSinceAt, bijv. "11 dec 14:30" (geen jaartal). */
+  ritjesSinceLabel: string | null;
+  /** Gekoppelde Moneybird-factuur (concept of verzonden), indien bekend. */
+  moneybirdInvoice: {
+    id: string;
+    number: string | null;
+    state: string | null;
+    isDraft: boolean;
+  } | null;
+  /** Conceptofferte (reparatie), indien bekend. */
+  moneybirdEstimateNumber: string | null;
 };
 
 function moneybirdInvoiceOwnerEmail(): string {
@@ -815,6 +842,63 @@ export async function commitShopifyReservationsFromMoneybirdInvoice(
   return result;
 }
 
+/** Datum + tijdstip zonder jaartal, bijv. "11 dec 14:30". */
+function formatDateTimeShortNl(fromIso: string | null | undefined): string | null {
+  const raw = String(fromIso ?? "").trim();
+  if (!raw) return null;
+  const d = new Date(raw);
+  if (Number.isNaN(d.getTime())) return null;
+  return new Intl.DateTimeFormat("nl-NL", {
+    day: "numeric",
+    month: "short",
+    hour: "2-digit",
+    minute: "2-digit",
+  }).format(d);
+}
+
+const ORDER_LIVE_SELECT =
+  "id, order_id, status, created_at, updated_at, afgerond_at, datum_opmerking, datum, naam, telefoon_e164, telefoon_nummer, order_nummer, moneybird_invoice_id, moneybird_estimate_number";
+
+type OrderLiveMeta = {
+  id: string;
+  order_id: string | null;
+  status: string | null;
+  created_at: string | null;
+  updated_at: string | null;
+  afgerond_at: string | null;
+  datum_opmerking: string | null;
+  datum: string | null;
+  naam: string | null;
+  telefoon_e164: string | null;
+  telefoon_nummer: string | null;
+  order_nummer: string | null;
+  moneybird_invoice_id: string | null;
+  moneybird_estimate_number: string | null;
+};
+
+function orderLiveFromRow(o: Record<string, unknown>): OrderLiveMeta {
+  return {
+    id: String(o.id ?? ""),
+    order_id: o.order_id != null ? String(o.order_id) : null,
+    status: o.status != null ? String(o.status) : null,
+    created_at: o.created_at != null ? String(o.created_at) : null,
+    updated_at: o.updated_at != null ? String(o.updated_at) : null,
+    afgerond_at: o.afgerond_at != null ? String(o.afgerond_at) : null,
+    datum_opmerking: o.datum_opmerking != null ? String(o.datum_opmerking) : null,
+    datum: o.datum != null ? String(o.datum) : null,
+    naam: o.naam != null ? String(o.naam) : null,
+    telefoon_e164: o.telefoon_e164 != null ? String(o.telefoon_e164) : null,
+    telefoon_nummer: o.telefoon_nummer != null ? String(o.telefoon_nummer) : null,
+    order_nummer: o.order_nummer != null ? String(o.order_nummer) : null,
+    moneybird_invoice_id:
+      o.moneybird_invoice_id != null ? String(o.moneybird_invoice_id) : null,
+    moneybird_estimate_number:
+      o.moneybird_estimate_number != null
+        ? String(o.moneybird_estimate_number)
+        : null,
+  };
+}
+
 export async function listReservationsForInventoryProduct(
   supabase: SupabaseClient,
   ownerEmail: string,
@@ -857,34 +941,17 @@ export async function listReservationsForInventoryProduct(
     )
   );
 
-  type OrderLiveMeta = {
-    datum_opmerking: string | null;
-    datum: string | null;
-    naam: string | null;
-    telefoon_e164: string | null;
-    telefoon_nummer: string | null;
-    order_nummer: string | null;
-  };
-
   const orderById = new Map<string, OrderLiveMeta>();
 
   if (orderDbIds.length > 0) {
     const { data: orders } = await supabase
       .from("orders")
-      .select(
-        "id, datum_opmerking, datum, naam, telefoon_e164, telefoon_nummer, order_nummer"
-      )
+      .select(ORDER_LIVE_SELECT)
       .eq("owner_email", ownerEmail)
       .in("id", orderDbIds);
     for (const o of orders ?? []) {
-      orderById.set(String(o.id), {
-        datum_opmerking: o.datum_opmerking ?? null,
-        datum: o.datum ?? null,
-        naam: o.naam ?? null,
-        telefoon_e164: o.telefoon_e164 ?? null,
-        telefoon_nummer: o.telefoon_nummer ?? null,
-        order_nummer: o.order_nummer ?? null,
-      });
+      const meta = orderLiveFromRow(o as Record<string, unknown>);
+      orderById.set(meta.id, meta);
     }
   }
 
@@ -896,47 +963,153 @@ export async function listReservationsForInventoryProduct(
   if (shopifyExternals.length > 0) {
     const { data: orders } = await supabase
       .from("orders")
-      .select(
-        "id, order_id, datum_opmerking, datum, naam, telefoon_e164, telefoon_nummer, order_nummer"
-      )
+      .select(ORDER_LIVE_SELECT)
       .eq("owner_email", ownerEmail)
       .eq("source", "shopify")
       .in("order_id", shopifyExternals);
     for (const o of orders ?? []) {
-      shopifyOrderByExternal.set(String(o.order_id), {
-        datum_opmerking: o.datum_opmerking ?? null,
-        datum: o.datum ?? null,
-        naam: o.naam ?? null,
-        telefoon_e164: o.telefoon_e164 ?? null,
-        telefoon_nummer: o.telefoon_nummer ?? null,
-        order_nummer: o.order_nummer ?? null,
+      const meta = orderLiveFromRow(o as Record<string, unknown>);
+      if (meta.order_id) shopifyOrderByExternal.set(meta.order_id, meta);
+    }
+  }
+
+  // Shopify-locks: concept-/hoofdfactuur per external shopify order-id
+  const shopifyIdsForLocks = Array.from(
+    new Set(
+      reservationsRaw
+        .filter((r) => r.source === "shopify")
+        .map((r) => r.external_order_id)
+        .filter(Boolean)
+    )
+  );
+  const lockInvoiceByShopifyId = new Map<string, string>();
+  if (shopifyIdsForLocks.length > 0) {
+    const { data: locks } = await supabase
+      .from("moneybird_shopify_invoice_locks")
+      .select("shopify_order_id, moneybird_invoice_id")
+      .in("shopify_order_id", shopifyIdsForLocks);
+    for (const lock of locks ?? []) {
+      const sid = String(
+        (lock as { shopify_order_id?: string }).shopify_order_id ?? ""
+      ).trim();
+      const mid = String(
+        (lock as { moneybird_invoice_id?: string }).moneybird_invoice_id ?? ""
+      ).trim();
+      if (sid && mid) lockInvoiceByShopifyId.set(sid, mid);
+    }
+  }
+
+  type ResolvedLive = {
+    live: OrderLiveMeta | null;
+    invoiceId: string | null;
+  };
+
+  const resolved: ResolvedLive[] = reservationsRaw.map((r) => {
+    const live =
+      (r.order_db_id ? orderById.get(r.order_db_id) : null) ??
+      (r.source === "shopify"
+        ? shopifyOrderByExternal.get(r.external_order_id) ?? null
+        : null);
+    const fromOrder = String(live?.moneybird_invoice_id ?? "").trim();
+    const fromLock =
+      r.source === "shopify"
+        ? lockInvoiceByShopifyId.get(r.external_order_id) ?? ""
+        : "";
+    const invoiceId = fromOrder || fromLock || null;
+    return { live, invoiceId };
+  });
+
+  const uniqueInvoiceIds = Array.from(
+    new Set(
+      resolved
+        .map((x) => x.invoiceId)
+        .filter((id): id is string => Boolean(id))
+    )
+  );
+
+  const invoiceById = new Map<
+    string,
+    { id: string; number: string | null; state: string | null; isDraft: boolean }
+  >();
+
+  if (uniqueInvoiceIds.length > 0) {
+    const settled = await Promise.allSettled(
+      uniqueInvoiceIds.map(async (id) => {
+        const inv = await fetchSalesInvoiceById(id);
+        return { id, inv };
+      })
+    );
+    for (const result of settled) {
+      if (result.status !== "fulfilled") continue;
+      const { id, inv } = result.value;
+      if (!inv?.id) {
+        invoiceById.set(id, {
+          id,
+          number: null,
+          state: null,
+          isDraft: false,
+        });
+        continue;
+      }
+      const state = String(inv.state ?? "").trim() || null;
+      invoiceById.set(id, {
+        id: String(inv.id),
+        number: String(inv.invoice_id ?? "").trim() || null,
+        state,
+        isDraft: isDraftMoneybirdInvoice(inv),
       });
     }
   }
 
-  const reservations: InventoryReservationOrderView[] = reservationsRaw.map((r) => {
-    const live =
-      (r.order_db_id ? orderById.get(r.order_db_id) : null) ??
-      (r.source === "shopify" ? shopifyOrderByExternal.get(r.external_order_id) : null);
-    const voorkeursdatum =
-      String(live?.datum_opmerking ?? "").trim() ||
-      String(live?.datum ?? "").trim() ||
-      null;
-    const phone =
-      String(live?.telefoon_e164 ?? live?.telefoon_nummer ?? r.customer_phone ?? "").trim() ||
-      null;
-    return {
-      reservationId: r.id,
-      quantity: Math.max(0, Math.floor(Number(r.quantity ?? 0))),
-      source: r.source,
-      externalOrderId: r.external_order_id,
-      orderDbId: r.order_db_id,
-      orderNummer: live?.order_nummer || r.order_nummer,
-      customerName: live?.naam || r.customer_name,
-      customerPhone: phone,
-      voorkeursdatum,
-    };
-  });
+  const reservations: InventoryReservationOrderView[] = reservationsRaw.map(
+    (r, index) => {
+      const { live, invoiceId } = resolved[index]!;
+      const voorkeursdatum =
+        String(live?.datum_opmerking ?? "").trim() ||
+        String(live?.datum ?? "").trim() ||
+        null;
+      const phone =
+        String(
+          live?.telefoon_e164 ?? live?.telefoon_nummer ?? r.customer_phone ?? ""
+        ).trim() || null;
+      const orderStatus = live?.status ?? null;
+      const inRitjesVandaag = orderStatus === "ritjes_vandaag";
+      // Orders starten meestal in ritjes; zonder statushistorie is created_at
+      // de beste schatting voor "hoe lang al in ritjes".
+      const ritjesSinceAt = inRitjesVandaag
+        ? live?.created_at ?? r.created_at
+        : live
+          ? live.afgerond_at ?? live.updated_at ?? r.updated_at
+          : r.updated_at;
+
+      return {
+        reservationId: r.id,
+        quantity: Math.max(0, Math.floor(Number(r.quantity ?? 0))),
+        source: r.source,
+        externalOrderId: r.external_order_id,
+        orderDbId: r.order_db_id ?? live?.id ?? null,
+        orderNummer: live?.order_nummer || r.order_nummer,
+        customerName: live?.naam || r.customer_name,
+        customerPhone: phone,
+        voorkeursdatum,
+        reservationCreatedAt: r.created_at ?? null,
+        orderStatus,
+        inRitjesVandaag,
+        ritjesSinceAt: ritjesSinceAt ?? null,
+        ritjesSinceLabel: formatDateTimeShortNl(ritjesSinceAt),
+        moneybirdInvoice: invoiceId
+          ? invoiceById.get(invoiceId) ?? {
+              id: invoiceId,
+              number: null,
+              state: null,
+              isDraft: false,
+            }
+          : null,
+        moneybirdEstimateNumber:
+          String(live?.moneybird_estimate_number ?? "").trim() || null,
+      };
+    }
+  );
 
   return {
     stockQuantity,

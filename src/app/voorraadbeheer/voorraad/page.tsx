@@ -75,6 +75,34 @@ function sellableOf(product: InventoryProductRow): number {
   return product.stock_quantity - reservedOf(product);
 }
 
+function reservationOrderStatusLabel(status: string): string {
+  switch (status) {
+    case "ritjes_vandaag":
+      return "ritjes vandaag";
+    case "gepland":
+      return "gepland";
+    case "bezorgd":
+      return "bezorgd";
+    case "mp_orders":
+      return "mp-orders";
+    case "opgehaald":
+      return "opgehaald";
+    default:
+      return status;
+  }
+}
+
+function formatReservationWhen(iso: string): string {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso;
+  return new Intl.DateTimeFormat("nl-NL", {
+    day: "numeric",
+    month: "short",
+    hour: "2-digit",
+    minute: "2-digit",
+  }).format(d);
+}
+
 function mutationTypeLabel(t: MutationType): string {
   switch (t) {
     case "inkomend":
@@ -251,6 +279,18 @@ export default function VoorraadbeheerPage() {
       customerName: string | null;
       customerPhone: string | null;
       voorkeursdatum: string | null;
+      reservationCreatedAt: string | null;
+      orderStatus: string | null;
+      inRitjesVandaag: boolean;
+      ritjesSinceAt: string | null;
+      ritjesSinceLabel: string | null;
+      moneybirdInvoice: {
+        id: string;
+        number: string | null;
+        state: string | null;
+        isDraft: boolean;
+      } | null;
+      moneybirdEstimateNumber: string | null;
     }>;
   } | null>(null);
   const [reservationActionKey, setReservationActionKey] = useState<string | null>(
@@ -372,6 +412,18 @@ export default function VoorraadbeheerPage() {
                 customerName?: string | null;
                 customerPhone?: string | null;
                 voorkeursdatum?: string | null;
+                reservationCreatedAt?: string | null;
+                orderStatus?: string | null;
+                inRitjesVandaag?: boolean;
+                ritjesSinceAt?: string | null;
+                ritjesSinceLabel?: string | null;
+                moneybirdInvoice?: {
+                  id?: string;
+                  number?: string | null;
+                  state?: string | null;
+                  isDraft?: boolean;
+                } | null;
+                moneybirdEstimateNumber?: string | null;
               }) => ({
                 reservationId: String(r.reservationId ?? ""),
                 quantity: Number(r.quantity ?? 0),
@@ -383,6 +435,20 @@ export default function VoorraadbeheerPage() {
                 customerName: r.customerName ?? null,
                 customerPhone: r.customerPhone ?? null,
                 voorkeursdatum: r.voorkeursdatum ?? null,
+                reservationCreatedAt: r.reservationCreatedAt ?? null,
+                orderStatus: r.orderStatus ?? null,
+                inRitjesVandaag: Boolean(r.inRitjesVandaag),
+                ritjesSinceAt: r.ritjesSinceAt ?? null,
+                ritjesSinceLabel: r.ritjesSinceLabel ?? null,
+                moneybirdInvoice: r.moneybirdInvoice?.id
+                  ? {
+                      id: String(r.moneybirdInvoice.id),
+                      number: r.moneybirdInvoice.number ?? null,
+                      state: r.moneybirdInvoice.state ?? null,
+                      isDraft: Boolean(r.moneybirdInvoice.isDraft),
+                    }
+                  : null,
+                moneybirdEstimateNumber: r.moneybirdEstimateNumber ?? null,
               })
             )
           : [],
@@ -1924,6 +1990,67 @@ export default function VoorraadbeheerPage() {
                           <p className="mt-1 text-xs text-stone-400">
                             Voorkeursdatum: {r.voorkeursdatum || "—"}
                           </p>
+                          <div className="mt-2 space-y-1 text-xs text-stone-600">
+                            <p>
+                              {r.inRitjesVandaag ? (
+                                <>
+                                  <span className="font-medium text-emerald-700">
+                                    In ritjes vandaag
+                                  </span>
+                                  {r.ritjesSinceLabel
+                                    ? ` · sinds ${r.ritjesSinceLabel}`
+                                    : ""}
+                                </>
+                              ) : (
+                                <>
+                                  <span className="font-medium text-stone-700">
+                                    Niet in ritjes
+                                  </span>
+                                  {r.orderStatus
+                                    ? ` (${reservationOrderStatusLabel(r.orderStatus)})`
+                                    : " (order onbekend)"}
+                                  {r.ritjesSinceLabel
+                                    ? ` · sinds ${r.ritjesSinceLabel}`
+                                    : ""}
+                                </>
+                              )}
+                            </p>
+                            <p>
+                              {r.moneybirdInvoice ? (
+                                <>
+                                  {r.moneybirdInvoice.isDraft
+                                    ? "Conceptfactuur"
+                                    : "Factuur"}
+                                  {": "}
+                                  <span className="font-medium text-koopje-black">
+                                    {r.moneybirdInvoice.number ||
+                                      r.moneybirdInvoice.id}
+                                  </span>
+                                  {r.moneybirdInvoice.state &&
+                                  !r.moneybirdInvoice.isDraft
+                                    ? ` (${r.moneybirdInvoice.state})`
+                                    : ""}
+                                </>
+                              ) : r.moneybirdEstimateNumber ? (
+                                <>
+                                  Conceptofferte:{" "}
+                                  <span className="font-medium text-koopje-black">
+                                    {r.moneybirdEstimateNumber}
+                                  </span>
+                                </>
+                              ) : (
+                                <span className="text-stone-400">
+                                  Geen factuur/offerte gekoppeld
+                                </span>
+                              )}
+                            </p>
+                            {r.reservationCreatedAt ? (
+                              <p className="text-stone-400">
+                                Reservering sinds{" "}
+                                {formatReservationWhen(r.reservationCreatedAt)}
+                              </p>
+                            ) : null}
+                          </div>
                           <div className="mt-2.5 flex justify-end gap-2">
                             <button
                               type="button"
