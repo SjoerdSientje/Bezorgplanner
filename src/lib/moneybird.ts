@@ -2795,11 +2795,11 @@ async function dedupeDraftInvoicesForShopifyOrder(
     // ignore
   }
 
-  const matches = [...byId.values()];
+  const matches = Array.from(byId.values());
   if (matches.length <= 1) return preferred;
 
   const nonDraft = matches.find((inv) => !isDraftMoneybirdInvoice(inv));
-  const sorted = [...matches].sort((a, b) =>
+  const sorted = matches.slice().sort((a, b) =>
     String(a.id).localeCompare(String(b.id))
   );
   const keep = nonDraft ?? sorted[0]!;
