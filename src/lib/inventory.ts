@@ -1788,6 +1788,64 @@ export async function getInventoryMutationsForDay(
   return Array.from(groups.values()).sort((a, b) => b.firstMutationAt.localeCompare(a.firstMutationAt));
 }
 
+export type InventoryProductMutation = {
+  id: string;
+  mutationType: InventoryMutationType;
+  quantity: number;
+  stockBefore: number;
+  stockAfter: number;
+  source: InventorySource;
+  note: string | null;
+  orderReference: string | null;
+  createdAt: string;
+};
+
+/** Mutaties voor één voorraadregel over de laatste N Amsterdam-kalenderdagen (nieuwste eerst). */
+export async function getInventoryMutationsForProductLastDays(
+  supabase: SupabaseClient,
+  ownerEmail: string,
+  productId: string,
+  days = 7
+): Promise<InventoryProductMutation[]> {
+  const id = String(productId ?? "").trim();
+  if (!id) return [];
+  const span = Math.max(1, Math.min(90, Math.floor(days)));
+  const startDate = getAmsterdamCalendarDate(-(span - 1));
+  const { startUtcIso } = getAmsterdamDayUtcRange(startDate);
+  const endExclusiveDate = getAmsterdamCalendarDate(1);
+  const { startUtcIso: endUtcIsoExclusive } =
+    getAmsterdamDayUtcRange(endExclusiveDate);
+
+  const { data: mutations, error } = await supabase
+    .from("inventory_mutations")
+    .select(
+      "id, mutation_type, quantity, stock_before, stock_after, source, note, order_reference, created_at"
+    )
+    .eq("owner_email", ownerEmail)
+    .eq("product_id", id)
+    .gte("created_at", startUtcIso)
+    .lt("created_at", endUtcIsoExclusive)
+    .order("created_at", { ascending: false })
+    .limit(200);
+
+  if (error) {
+    console.error("[inventory] product mutations error:", error.message);
+    return [];
+  }
+
+  return ((mutations ?? []) as InventoryMutationRow[]).map((m) => ({
+    id: m.id,
+    mutationType: m.mutation_type,
+    quantity: m.quantity,
+    stockBefore: m.stock_before,
+    stockAfter: m.stock_after,
+    source: m.source,
+    note: m.note,
+    orderReference: m.order_reference,
+    createdAt: m.created_at,
+  }));
+}
+
 export async function markOrderDeducted(
   supabase: SupabaseClient,
   ownerEmail: string,

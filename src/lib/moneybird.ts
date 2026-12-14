@@ -1703,6 +1703,37 @@ export async function sendSalesInvoiceManually(
 }
 
 /**
+ * Creditfactuur: altijd Manual (geen klantmail). Alleen bij betaalde order.
+ * Voorraad is al gereversed bij credit-create — geen 2e aftrek hier.
+ */
+async function finalizeCreditInvoiceManually(
+  invoice: MoneybirdSalesInvoice | null | undefined
+): Promise<MoneybirdSalesInvoice | null> {
+  if (!invoice?.id) return invoice ?? null;
+  const full = (await fetchSalesInvoiceById(String(invoice.id))) ?? invoice;
+  if (!isDraftMoneybirdInvoice(full)) return full;
+  try {
+    const sent = await sendSalesInvoiceManually(String(full.id), {
+      deductInventory: false,
+    });
+    console.info(
+      "[moneybird] credit Manual verzonden",
+      sent.id ?? full.id,
+      full.reference ?? ""
+    );
+    return sent;
+  } catch (err) {
+    console.error(
+      "[moneybird] credit Manual verzenden mislukt",
+      full.id,
+      full.reference ?? "",
+      err instanceof Error ? err.message : err
+    );
+    return full;
+  }
+}
+
+/**
  * Na create/update: fulfilled + totaal &lt; €490 → concept definitief maken (idempotent).
  * €0: Manual (geen klantmail). Overig: Email.
  */
@@ -2713,6 +2744,110 @@ async function dedupeDraftInvoicesByReference(
   }
 }
 
+/**
+ * Extra vangnet: Klarna/PAY-kenmerk én shopify:{id} kunnen parallel ontstaan
+ * (lock unavailable + clearing soms wel/niet). Verwijder overtollige concepten
+ * voor dezelfde Shopify-order; behoud non-draft of oudste.
+ */
+async function dedupeDraftInvoicesForShopifyOrder(
+  shopifyOrderId: string,
+  preferred: MoneybirdSalesInvoice,
+  supabase?: SupabaseClient | null
+): Promise<MoneybirdSalesInvoice> {
+  const orderId = String(shopifyOrderId ?? "").trim();
+  if (!orderId || !preferred?.id) return preferred;
+
+  const byId = new Map<string, MoneybirdSalesInvoice>();
+  const add = (inv: MoneybirdSalesInvoice | null | undefined) => {
+    if (!inv?.id) return;
+    if (looksLikeCreditOrCorrectionInvoice(inv)) return;
+    byId.set(String(inv.id), inv);
+  };
+  add(preferred);
+
+  try {
+    const classicRef = shopifyReferenceForOrderId(orderId);
+    const classicList = await moneybirdFetch<MoneybirdSalesInvoice[]>(
+      `/sales_invoices.json?filter=${encodeURIComponent(
+        `reference:${classicRef},period:this_year`
+      )}&per_page=25`
+    );
+    for (const inv of Array.isArray(classicList) ? classicList : []) {
+      if (String(inv.reference ?? "") === classicRef) add(inv);
+    }
+  } catch {
+    // ignore
+  }
+
+  try {
+    const clearing = await fetchShopifyOrderClearingPayment(orderId);
+    if (clearing?.paymentId) {
+      const payList = await moneybirdFetch<MoneybirdSalesInvoice[]>(
+        `/sales_invoices.json?filter=${encodeURIComponent(
+          `reference:${clearing.paymentId},period:this_year`
+        )}&per_page=25`
+      );
+      for (const inv of Array.isArray(payList) ? payList : []) {
+        if (String(inv.reference ?? "") === clearing.paymentId) add(inv);
+      }
+    }
+  } catch {
+    // ignore
+  }
+
+  const matches = [...byId.values()];
+  if (matches.length <= 1) return preferred;
+
+  const nonDraft = matches.find((inv) => !isDraftMoneybirdInvoice(inv));
+  const sorted = [...matches].sort((a, b) =>
+    String(a.id).localeCompare(String(b.id))
+  );
+  const keep = nonDraft ?? sorted[0]!;
+
+  for (const extra of matches) {
+    if (!extra.id || extra.id === keep.id) continue;
+    if (!isDraftMoneybirdInvoice(extra)) continue;
+    try {
+      await moneybirdFetch<unknown>(`/sales_invoices/${extra.id}.json`, {
+        method: "DELETE",
+      });
+      console.warn(
+        "[moneybird] dubbele concept (cross-ref) verwijderd",
+        extra.id,
+        extra.reference ?? "",
+        `order=${orderId}`,
+        `(keep ${keep.id} ${keep.reference ?? ""})`
+      );
+    } catch (delErr) {
+      console.error(
+        "[moneybird] cross-ref dedupe delete mislukt",
+        extra.id,
+        delErr instanceof Error ? delErr.message : delErr
+      );
+    }
+  }
+
+  if (supabase && keep.id) {
+    try {
+      await supabase.from("moneybird_shopify_invoice_locks").upsert(
+        {
+          shopify_order_id: orderId,
+          moneybird_invoice_id: String(keep.id),
+        },
+        { onConflict: "shopify_order_id" }
+      );
+    } catch (lockErr) {
+      console.warn(
+        "[moneybird] lock herstel na cross-ref dedupe mislukt",
+        orderId,
+        lockErr instanceof Error ? lockErr.message : lockErr
+      );
+    }
+  }
+
+  return (await fetchSalesInvoiceById(keep.id)) ?? keep;
+}
+
 /** Nieuwe conceptfactuur alleen voor toegevoegde regels (geen main-order lock). */
 async function createAdditionDraftFromSnapshots(
   order: ShopifyOrder,
@@ -2848,7 +2983,7 @@ export async function syncCreditsFromShopifyRefunds(
 
 /**
  * Deelcredit: duplicate_creditinvoice van hoofdfactuur, daarna alleen removal-regels.
- * Blijft concept (niet auto-verzenden).
+ * Direct Manual verzenden (geen klantmail) — credit alleen bij betaalde order.
  * @param referenceOverride vaste kenmerk (bv. shopify:{id}:refund:{refundId}).
  */
 async function createPartialCreditFromRemovals(
@@ -2879,7 +3014,7 @@ async function createPartialCreditFromRemovals(
       existing.reference ?? kenmerk,
       existing.id
     );
-    return existing;
+    return (await finalizeCreditInvoiceManually(existing)) ?? existing;
   }
 
   const details = await buildInvoiceDetailsFromLineSnapshots(order, removals);
@@ -2941,14 +3076,14 @@ async function createPartialCreditFromRemovals(
     `van hoofdfactuur ${mainId}`,
     `(zichtbaar ${kenmerk})`
   );
-  return updated;
+  return (await finalizeCreditInvoiceManually(updated)) ?? updated;
 }
 
 /**
  * Volledige refund/cancel:
  * - onbetaald + concept → concept verwijderen
- * - betaald (ook als concept) → concept laten staan, full credit-concept aanmaken
- * - niet-concept (verstuurd) → full credit-concept (ongeacht betaling)
+ * - betaald (ook als concept) → full credit + Manual verzenden
+ * - niet-concept (verstuurd) → full credit + Manual verzenden
  */
 export async function creditSalesInvoiceForShopifyOrderFullRefund(
   shopifyOrderId: string,
@@ -3030,6 +3165,8 @@ export async function creditSalesInvoiceForShopifyOrderFullRefund(
       existingCredit.reference ?? machineCreditRef,
       existingCredit.id
     );
+    const finalized =
+      (await finalizeCreditInvoiceManually(existingCredit)) ?? existingCredit;
     // Credit bestond al maar voorraad/reservering kan nog openstaan (Bjorn-casus).
     try {
       const { createServerSupabaseClient } = await import("@/lib/supabase");
@@ -3049,7 +3186,7 @@ export async function creditSalesInvoiceForShopifyOrderFullRefund(
     return {
       credited: false,
       invoiceId: full.id,
-      creditInvoiceId: existingCredit.id,
+      creditInvoiceId: finalized.id ?? existingCredit.id,
       skipped: "credit_exists",
     };
   }
@@ -3093,10 +3230,12 @@ export async function creditSalesInvoiceForShopifyOrderFullRefund(
       (await findSalesInvoiceByReferenceWithRetry(machineCreditRef, 8, 200)) ??
       (await findSalesInvoiceByReference(legacyKenmerk));
     if (waited?.id) {
+      const finalized =
+        (await finalizeCreditInvoiceManually(waited)) ?? waited;
       return {
         credited: false,
         invoiceId: full.id,
-        creditInvoiceId: waited.id,
+        creditInvoiceId: finalized.id ?? waited.id,
         skipped: "credit_exists_lock",
       };
     }
@@ -3176,7 +3315,10 @@ export async function creditSalesInvoiceForShopifyOrderFullRefund(
       wasPaid ? "(betaalde order)" : "(niet-concept)"
     );
 
-    // Concept-credit = genoeg: reservering/aftrek meteen terug (niet wachten op verzenden).
+    const finalized =
+      (await finalizeCreditInvoiceManually(updated)) ?? updated;
+
+    // Reservering/aftrek meteen terug (niet afhankelijk van Manual-send).
     try {
       const { reverseShopifyOrderInventoryOnCreditOrCancel } = await import(
         "@/lib/inventory-reservations"
@@ -3192,7 +3334,7 @@ export async function creditSalesInvoiceForShopifyOrderFullRefund(
     return {
       credited: true,
       invoiceId: full.id,
-      creditInvoiceId: updated.id ?? duplicated.id,
+      creditInvoiceId: finalized.id ?? updated.id ?? duplicated.id,
     };
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
@@ -3394,6 +3536,21 @@ export async function createSalesInvoiceFromShopifyOrder(
       return existing;
     }
 
+    // Lock unavailable: korte pause + hercheck (voorkomt dubbele POST bij parallelle webhooks).
+    if (lock === "unavailable") {
+      await new Promise((r) => setTimeout(r, 750));
+      const again = await findShopifyMainInvoice(shopifyOrderId, supabase);
+      if (again) {
+        console.info(
+          "[moneybird] na lock-unavailable hercheck — factuur bestaat",
+          again.id,
+          again.reference ?? reference
+        );
+        created = again;
+        return again;
+      }
+    }
+
     const contact = await findOrCreateContactForShopifyOrder(order);
     const orderName = String(order.name ?? shopifyOrderId).trim();
 
@@ -3434,8 +3591,14 @@ export async function createSalesInvoiceFromShopifyOrder(
     });
 
     // Race/Klarna: parallelle creates met hetzelfde kenmerk → houd oudste, wis rest-concepten.
+    // Extra: shopify:{id} én Klarna/PAY-payment-id als kenmerk tegelijk → cross-ref dedupe.
     if (created?.id && reference) {
       created = await dedupeDraftInvoicesByReference(reference, created);
+      created = await dedupeDraftInvoicesForShopifyOrder(
+        shopifyOrderId,
+        created,
+        supabase
+      );
     }
 
     // Verifieer dat alle Shopify-regels op de factuur staan (Moneybird/race kan regels droppen).

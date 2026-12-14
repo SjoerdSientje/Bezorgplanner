@@ -134,6 +134,8 @@ function sourceLabel(source: InventorySource | null): string {
       return "Winkel";
     case "handmatig":
       return "Handmatig";
+    case "reparatie":
+      return "Reparatie";
     default:
       return "—";
   }
@@ -292,6 +294,17 @@ export default function VoorraadbeheerPage() {
       } | null;
       moneybirdEstimateNumber: string | null;
     }>;
+    recentMutations: Array<{
+      id: string;
+      mutationType: MutationType;
+      quantity: number;
+      stockBefore: number;
+      stockAfter: number;
+      source: InventorySource;
+      note: string | null;
+      orderReference: string | null;
+      createdAt: string;
+    }>;
   } | null>(null);
   const [reservationActionKey, setReservationActionKey] = useState<string | null>(
     null
@@ -449,6 +462,35 @@ export default function VoorraadbeheerPage() {
                     }
                   : null,
                 moneybirdEstimateNumber: r.moneybirdEstimateNumber ?? null,
+              })
+            )
+          : [],
+        recentMutations: Array.isArray(data.recentMutations)
+          ? data.recentMutations.map(
+              (m: {
+                id?: string;
+                mutationType?: string;
+                quantity?: number;
+                stockBefore?: number;
+                stockAfter?: number;
+                source?: string;
+                note?: string | null;
+                orderReference?: string | null;
+                createdAt?: string;
+              }) => ({
+                id: String(m.id ?? ""),
+                mutationType: (m.mutationType === "inkomend" ||
+                m.mutationType === "uitgaand" ||
+                m.mutationType === "correctie"
+                  ? m.mutationType
+                  : "correctie") as MutationType,
+                quantity: Number(m.quantity ?? 0),
+                stockBefore: Number(m.stockBefore ?? 0),
+                stockAfter: Number(m.stockAfter ?? 0),
+                source: (m.source as InventorySource) || "handmatig",
+                note: m.note ?? null,
+                orderReference: m.orderReference ?? null,
+                createdAt: String(m.createdAt ?? ""),
               })
             )
           : [],
@@ -2077,6 +2119,45 @@ export default function VoorraadbeheerPage() {
                 ) : (
                   <p className="mt-4 text-sm text-stone-500">Geen openstaande reserveringen.</p>
                 )}
+
+                <div className="mt-5">
+                  <h3 className="text-sm font-semibold text-koopje-black">
+                    Mutaties (7 dagen)
+                    {stockDetail.recentMutations.length > 0
+                      ? ` · ${stockDetail.recentMutations.length}`
+                      : ""}
+                  </h3>
+                  {stockDetail.recentMutations.length === 0 ? (
+                    <p className="mt-2 text-sm text-stone-500">
+                      Geen mutaties in de afgelopen 7 dagen.
+                    </p>
+                  ) : (
+                    <ul className="mt-2 divide-y divide-stone-100 rounded-xl border border-stone-200">
+                      {stockDetail.recentMutations.map((m) => (
+                        <li key={m.id} className="px-3 py-2.5 text-sm">
+                          <div className="flex items-start justify-between gap-2">
+                            <p className="font-medium text-koopje-black">
+                              {mutationTypeLabel(m.mutationType)}{" "}
+                              <span className="tabular-nums">{m.quantity}×</span>
+                            </p>
+                            <span className="shrink-0 text-xs text-stone-400">
+                              {m.createdAt ? formatReservationWhen(m.createdAt) : "—"}
+                            </span>
+                          </div>
+                          <p className="mt-0.5 text-xs text-stone-500">
+                            {m.stockBefore} → {m.stockAfter}
+                            {" · "}
+                            {sourceLabel(m.source)}
+                            {m.orderReference ? ` · ${m.orderReference}` : ""}
+                          </p>
+                          {m.note ? (
+                            <p className="mt-0.5 text-xs text-stone-400">{m.note}</p>
+                          ) : null}
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </div>
               </>
             ) : null}
           </div>
