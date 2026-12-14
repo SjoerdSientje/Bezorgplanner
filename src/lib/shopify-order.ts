@@ -347,16 +347,19 @@ export function isPakketjesTypeOrder(order: ShopifyOrder): boolean {
   if (hasFietsLine) return false;
   const total = shopifyOrderCurrentTotal(order);
   const hasSpecialServiceItem = Boolean(getSpecialServiceProduct(order));
-  const qualifiesByTotal = total > 0 && total < PAKKETJES_MAX_PRIJS;
-  const qualifiesBySpecialService = total === 0 && hasSpecialServiceItem;
-  if (!qualifiesByTotal && !qualifiesBySpecialService) return false;
-
   const lineItems = activeShopifyLineItems(order);
   const physicalLines = lineItems.filter(
     (li) => !isOnderhoudspakketLineName(String(li.name ?? ""))
   );
-  // Alleen onderhoudspakket(ten) of geen fysieke regels → geen pakketjes.
-  if (physicalLines.length === 0 && !qualifiesBySpecialService) {
+  const qualifiesByTotal = total > 0 && total < PAKKETJES_MAX_PRIJS;
+  // €0: naleveren/garantie OF fysieke producten (verzekering/garantie-onderdelen).
+  const qualifiesByZeroEuro =
+    total === 0 && (hasSpecialServiceItem || physicalLines.length > 0);
+  if (!qualifiesByTotal && !qualifiesByZeroEuro) return false;
+
+  // Alleen onderhoudspakket(ten) of geen fysieke regels → geen pakketjes
+  // (tenzij speciale €0-serviceregel zoals naleveren/garantie).
+  if (physicalLines.length === 0 && !hasSpecialServiceItem) {
     return false;
   }
   return true;
