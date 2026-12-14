@@ -1553,18 +1553,28 @@ function shopifyOrderInvoiceEmail(order: ShopifyOrder): string | null {
 }
 
 /**
- * Mag de conceptfactuur automatisch gemaild worden?
+ * Mag de conceptfactuur automatisch definitief worden (draft → open)?
  * - niet geannuleerd
  * - fulfillment_status === fulfilled
- * - totaal &gt; 0 en &lt; AUTO_FINALIZE_INVOICE_BELOW_EUR
+ * - totaal &lt; AUTO_FINALIZE_INVOICE_BELOW_EUR (incl. €0)
+ *
+ * €0: wel definitief maken, maar zonder klantmail (Manual).
+ * &gt;0: e-mail naar klant.
  */
 export function shouldAutoSendShopifyInvoice(order: ShopifyOrder): boolean {
   if (order.cancelled_at) return false;
   const fulfillment = String(order.fulfillment_status ?? "").toLowerCase();
   if (fulfillment !== "fulfilled") return false;
   const totalIncl = shopifyOrderBillableTotalIncl(order);
-  if (isZeroInvoiceTotal(totalIncl)) return false;
+  if (totalIncl < 0) return false;
   return totalIncl < AUTO_FINALIZE_INVOICE_BELOW_EUR;
+}
+
+/** €0-facturen: Manual (CRM/voorraad), geen klantmail. */
+export function shouldSendShopifyInvoiceWithoutCustomerEmail(
+  order: ShopifyOrder
+): boolean {
+  return isZeroInvoiceTotal(shopifyOrderBillableTotalIncl(order));
 }
 
 /**
@@ -1598,23 +1608,36 @@ export async function downloadSalesInvoicePdf(invoiceId: string): Promise<Buffer
   return buf;
 }
 
+export type MoneybirdInvoiceDeliveryMethod = "Email" | "Manual";
+
 /**
- * Verstuur een Moneybird-factuur per e-mail (draft → open).
+ * Maak een Moneybird-factuur definitief (draft → open).
+ * - Email: naar klant
+ * - Manual: geen klantmail (wel in administratie/CRM + voorraadaftrek)
  * @see https://developer.moneybird.com/api/sales_invoices/#patch_sales_invoices_id_send_invoice
  */
-export async function sendSalesInvoiceByEmail(
+export async function sendSalesInvoice(
   invoiceId: string,
-  options?: { emailAddress?: string | null }
+  options?: {
+    deliveryMethod?: MoneybirdInvoiceDeliveryMethod;
+    emailAddress?: string | null;
+    /** Default true: reservering → echte aftrek na verzenden. */
+    deductInventory?: boolean;
+  }
 ): Promise<MoneybirdSalesInvoice> {
   const id = String(invoiceId ?? "").trim();
   if (!id) throw new Error("invoiceId ontbreekt.");
 
+  const deliveryMethod: MoneybirdInvoiceDeliveryMethod =
+    options?.deliveryMethod === "Manual" ? "Manual" : "Email";
   const salesInvoiceSending: Record<string, string> = {
-    delivery_method: "Email",
+    delivery_method: deliveryMethod,
   };
-  const email = String(options?.emailAddress ?? "").trim();
-  if (email.includes("@")) {
-    salesInvoiceSending.email_address = email;
+  if (deliveryMethod === "Email") {
+    const email = String(options?.emailAddress ?? "").trim();
+    if (email.includes("@")) {
+      salesInvoiceSending.email_address = email;
+    }
   }
 
   const sent = await moneybirdFetch<MoneybirdSalesInvoice>(
@@ -1627,29 +1650,61 @@ export async function sendSalesInvoiceByEmail(
 
   // Niet alleen op Moneybird-webhook vertrouwen (≥€490 mist die vaak) —
   // reservering → echte aftrek direct na verzenden.
-  try {
-    const { createServerSupabaseClient } = await import("@/lib/supabase");
-    const { deductInventoryForMoneybirdInvoice } = await import("@/lib/inventory");
-    const sb = createServerSupabaseClient();
-    const full = (await fetchSalesInvoiceById(sent.id ?? id)) ?? sent;
-    const result = await deductInventoryForMoneybirdInvoice(sb, full);
-    console.info(
-      "[moneybird] voorraad na verzenden",
-      full.id,
-      result.deducted ? "afgeschreven" : result.skippedReason ?? "skip"
-    );
-  } catch (invErr) {
-    console.error(
-      "[moneybird] voorraad na verzenden mislukt:",
-      invErr instanceof Error ? invErr.message : invErr
-    );
+  if (options?.deductInventory !== false) {
+    try {
+      const { createServerSupabaseClient } = await import("@/lib/supabase");
+      const { deductInventoryForMoneybirdInvoice } = await import(
+        "@/lib/inventory"
+      );
+      const sb = createServerSupabaseClient();
+      const full = (await fetchSalesInvoiceById(sent.id ?? id)) ?? sent;
+      const result = await deductInventoryForMoneybirdInvoice(sb, full);
+      console.info(
+        "[moneybird] voorraad na verzenden",
+        full.id,
+        deliveryMethod,
+        result.deducted ? "afgeschreven" : result.skippedReason ?? "skip"
+      );
+    } catch (invErr) {
+      console.error(
+        "[moneybird] voorraad na verzenden mislukt:",
+        invErr instanceof Error ? invErr.message : invErr
+      );
+    }
   }
 
   return sent;
 }
 
+/** Verstuur factuur per e-mail (draft → open). */
+export async function sendSalesInvoiceByEmail(
+  invoiceId: string,
+  options?: { emailAddress?: string | null; deductInventory?: boolean }
+): Promise<MoneybirdSalesInvoice> {
+  return sendSalesInvoice(invoiceId, {
+    deliveryMethod: "Email",
+    emailAddress: options?.emailAddress,
+    deductInventory: options?.deductInventory,
+  });
+}
+
 /**
- * Na create/update: onder €490 + fulfilled → conceptfactuur e-mailen (idempotent).
+ * Markeer factuur als verzonden zonder klantmail (draft → open).
+ * Gebruikt voor o.a. €0 garantie/naleveren: wel CRM + voorraad, geen mail.
+ */
+export async function sendSalesInvoiceManually(
+  invoiceId: string,
+  options?: { deductInventory?: boolean }
+): Promise<MoneybirdSalesInvoice> {
+  return sendSalesInvoice(invoiceId, {
+    deliveryMethod: "Manual",
+    deductInventory: options?.deductInventory,
+  });
+}
+
+/**
+ * Na create/update: fulfilled + totaal &lt; €490 → concept definitief maken (idempotent).
+ * €0: Manual (geen klantmail). Overig: Email.
  */
 export async function maybeSendSalesInvoiceAfterShopifyFulfillment(
   supabase: SupabaseClient,
@@ -1658,6 +1713,7 @@ export async function maybeSendSalesInvoiceAfterShopifyFulfillment(
   sent: boolean;
   skipped?: string;
   invoiceId?: string;
+  deliveryMethod?: MoneybirdInvoiceDeliveryMethod;
 }> {
   if (!isMoneybirdConfigured()) {
     return { sent: false, skipped: "not_configured" };
@@ -1699,17 +1755,29 @@ export async function maybeSendSalesInvoiceAfterShopifyFulfillment(
     };
   }
 
+  const deliveryMethod: MoneybirdInvoiceDeliveryMethod =
+    shouldSendShopifyInvoiceWithoutCustomerEmail(order) ? "Manual" : "Email";
+
   try {
-    const sent = await sendSalesInvoiceByEmail(full.id, {
-      emailAddress: shopifyOrderInvoiceEmail(order),
+    const sent = await sendSalesInvoice(full.id, {
+      deliveryMethod,
+      emailAddress:
+        deliveryMethod === "Email" ? shopifyOrderInvoiceEmail(order) : null,
     });
     console.info(
-      "[moneybird] factuur auto-verzonden (fulfilled <€490)",
+      deliveryMethod === "Manual"
+        ? "[moneybird] factuur auto-definitief zonder klantmail (fulfilled €0)"
+        : "[moneybird] factuur auto-verzonden (fulfilled <€490)",
       sent.id ?? full.id,
       full.reference ?? shopifyOrderId,
-      `€${shopifyOrderBillableTotalIncl(order).toFixed(2)}`
+      `€${shopifyOrderBillableTotalIncl(order).toFixed(2)}`,
+      deliveryMethod
     );
-    return { sent: true, invoiceId: sent.id ?? full.id };
+    return {
+      sent: true,
+      invoiceId: sent.id ?? full.id,
+      deliveryMethod,
+    };
   } catch (err) {
     console.error(
       "[moneybird] auto-send mislukt",
@@ -3216,7 +3284,8 @@ export async function deleteSalesInvoiceForShopifyOrderId(
  * Koppeling blijft via moneybird_shopify_invoice_locks.
  *
  * Altijd als concept (ook €0 / naleveren / garantie — voor overzicht).
- * Auto-mail gebeurt apart bij fulfillment_status=fulfilled én 0 < totaal < €490.
+ * Definitief maken gebeurt apart bij fulfillment_status=fulfilled én totaal < €490
+ * (€0 via Manual zonder klantmail; &gt;0 via e-mail).
  */
 export async function createSalesInvoiceFromShopifyOrder(
   supabase: SupabaseClient,

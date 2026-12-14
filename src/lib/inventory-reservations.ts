@@ -650,7 +650,7 @@ export async function reverseShopifyOrderInventoryOnCreditOrCancel(
   await restoreInventoryForShopifyOrder(supabase, synthetic);
 }
 
-/** Commit bij fulfillment_status=fulfilled én totaal < €490. */
+/** Commit bij fulfillment_status=fulfilled én 0 ≤ totaal < €490 (incl. €0). */
 export async function maybeCommitInventoryOnShopifyFulfilled(
   supabase: SupabaseClient,
   order: ShopifyOrder
@@ -659,7 +659,7 @@ export async function maybeCommitInventoryOnShopifyFulfilled(
   if (String(order.fulfillment_status ?? "").toLowerCase() !== "fulfilled") return;
 
   const total = shopifyOrderBillableTotalIncl(order);
-  if (!(total > 0 && total < AUTO_FINALIZE_INVOICE_BELOW_EUR)) return;
+  if (!(total >= 0 && total < AUTO_FINALIZE_INVOICE_BELOW_EUR)) return;
 
   const shopifyOrderId = String(order.id ?? "").trim();
   if (!shopifyOrderId) return;
