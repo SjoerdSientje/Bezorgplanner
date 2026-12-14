@@ -295,8 +295,11 @@ function preferMainSalesInvoice(
 }
 
 /**
- * Zoek hoofdfactuur: lock.invoice_id → shopify:{id} → Klarna/PAY. payment-id als kenmerk.
+ * Zoek hoofdfactuur: lock.invoice_id → shopify:{id} → Klarna/PAY. payment-id als kenmerk
+ * → conceptfacturen waarvan de regels het Shopify-ordernummer (#NNNN) bevatten.
  * Lock eerst: find_by_reference kan een concept-credit met hetzelfde kenmerk teruggeven.
+ *
+ * Extra ordernummer-zoekpad: handmatig gewijzigde Klarna/PAY-kenmerken matchen anders niet.
  */
 export async function findShopifyMainInvoice(
   shopifyOrderId: string,
@@ -346,8 +349,118 @@ export async function findShopifyMainInvoice(
     // ignore — fallback hieronder
   }
 
+  const byOrderNummer = await findDraftInvoiceByShopifyOrderNummer(orderId, sb);
+  if (byOrderNummer?.id && !looksLikeCreditOrCorrectionInvoice(byOrderNummer)) {
+    // Herstel lock zodat volgende lookups (en cancel) de factuur weer vinden.
+    if (sb) {
+      try {
+        await sb.from("moneybird_shopify_invoice_locks").upsert(
+          {
+            shopify_order_id: orderId,
+            moneybird_invoice_id: String(byOrderNummer.id),
+          },
+          { onConflict: "shopify_order_id" }
+        );
+      } catch (lockErr) {
+        console.warn(
+          "[moneybird] lock herstellen na ordernummer-match mislukt",
+          orderId,
+          lockErr instanceof Error ? lockErr.message : lockErr
+        );
+      }
+    }
+    return byOrderNummer;
+  }
+
   // Laatste redmiddel: credit-achtige hit (beter iets dan niets voor delete/credit-flows).
   return classic?.id ? classic : null;
+}
+
+/** Haal #ordernummer (Shopify name) op uit BP of Shopify Admin. */
+async function resolveShopifyOrderNummerForLookup(
+  shopifyOrderId: string,
+  sb: SupabaseClient | null
+): Promise<string | null> {
+  if (sb) {
+    const { data: orderRow } = await sb
+      .from("orders")
+      .select("order_nummer")
+      .eq("order_id", shopifyOrderId)
+      .eq("source", "shopify")
+      .limit(1)
+      .maybeSingle();
+    const fromOrder = String(orderRow?.order_nummer ?? "").trim();
+    if (fromOrder) return fromOrder.startsWith("#") ? fromOrder : `#${fromOrder}`;
+
+    const { data: resRow } = await sb
+      .from("inventory_reservations")
+      .select("order_nummer")
+      .eq("source", "shopify")
+      .eq("external_order_id", shopifyOrderId)
+      .limit(1)
+      .maybeSingle();
+    const fromRes = String(resRow?.order_nummer ?? "").trim();
+    if (fromRes) return fromRes.startsWith("#") ? fromRes : `#${fromRes}`;
+  }
+
+  try {
+    const { fetchShopifyOrderById } = await import("@/lib/shopify-admin");
+    const shopify = await fetchShopifyOrderById(shopifyOrderId);
+    const name = String(shopify?.name ?? "").trim();
+    if (name) return name.startsWith("#") ? name : `#${name}`;
+  } catch {
+    // ignore
+  }
+  return null;
+}
+
+/**
+ * Vind conceptfactuur waarvan regels het Shopify-ordernummer bevatten.
+ * Nodig als kenmerk handmatig naar Klarna/PAY-payment-id is gezet.
+ */
+async function findDraftInvoiceByShopifyOrderNummer(
+  shopifyOrderId: string,
+  sb: SupabaseClient | null
+): Promise<MoneybirdSalesInvoice | null> {
+  const orderNummer = await resolveShopifyOrderNummerForLookup(shopifyOrderId, sb);
+  if (!orderNummer) return null;
+  const needle = orderNummer.startsWith("#") ? orderNummer : `#${orderNummer}`;
+
+  try {
+    // Recentste concepten eerst (max 3 pagina's ≈ 300 drafts).
+    for (let page = 1; page <= 3; page++) {
+      const list = await moneybirdFetch<MoneybirdSalesInvoice[]>(
+        `/sales_invoices.json?filter=${encodeURIComponent("state:draft")}&per_page=100&page=${page}`
+      );
+      if (!Array.isArray(list) || list.length === 0) break;
+
+      for (const inv of list) {
+        if (!inv?.id || looksLikeCreditOrCorrectionInvoice(inv)) continue;
+        const full = (await fetchSalesInvoiceById(String(inv.id))) ?? inv;
+        if (looksLikeCreditOrCorrectionInvoice(full)) continue;
+        const blob = (full.details ?? [])
+          .map((d) => String(d.description ?? ""))
+          .join("\n");
+        if (blob.includes(needle)) {
+          console.info(
+            "[moneybird] hoofdfactuur via ordernummer in regels",
+            needle,
+            full.id,
+            full.reference ?? ""
+          );
+          return full;
+        }
+      }
+      if (list.length < 100) break;
+    }
+  } catch (err) {
+    console.warn(
+      "[moneybird] zoeken op ordernummer mislukt",
+      shopifyOrderId,
+      err instanceof Error ? err.message : err
+    );
+  }
+  return null;
 }
 
 async function findShopifyMainInvoiceWithRetry(
@@ -2786,16 +2899,29 @@ export async function creditSalesInvoiceForShopifyOrderFullRefund(
   const id = String(shopifyOrderId ?? "").trim();
   if (!id) return { credited: false, error: "missing_shopify_order_id" };
 
-  const existing = await findShopifyMainInvoice(id);
+  const sbForFind = process.env.NEXT_PUBLIC_SUPABASE_URL
+    ? createServerSupabaseClient()
+    : null;
+  const existing = await findShopifyMainInvoice(id, sbForFind);
   if (!existing?.id) {
     return { credited: false, skipped: "no_invoice" };
   }
 
   const full = (await fetchSalesInvoiceById(existing.id)) ?? existing;
   const wasPaid = Boolean(opts?.wasPaid);
+  // Klarna/PAY: Shopify kan "paid" tonen terwijl Moneybird-concept nog €0 betaald heeft.
+  // Bij cancel/refund dan wél concept verwijderen i.p.v. credit (Lyons/#6662-casus).
+  const mbPaidAmount = parseFloat(
+    String(full.total_paid ?? "0").replace(",", ".")
+  );
+  const moneybirdStillUnpaid =
+    !Number.isFinite(mbPaidAmount) || mbPaidAmount < 0.01;
+  const deleteUnpaidDraftOrSent =
+    (!wasPaid || (isDraftMoneybirdInvoice(full) && moneybirdStillUnpaid)) &&
+    canDeleteUnpaidShopifyMainInvoice(full, true);
 
   // Onbetaald (concept of verzonden): factuur weghalen i.p.v. credit.
-  if (!wasPaid && canDeleteUnpaidShopifyMainInvoice(full, true)) {
+  if (deleteUnpaidDraftOrSent) {
     const del = await deleteSalesInvoiceForShopifyOrderId(id, {
       allowUnpaidSent: true,
     });

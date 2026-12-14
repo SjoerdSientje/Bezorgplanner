@@ -276,6 +276,8 @@ async function removeShopifyOrderEverywhere(
 
   if (isMoneybirdConfigured()) {
     try {
+      // Lock blijft staan tot ná factuur-delete/credit, zodat Klarna/PAY-kenmerken
+      // (of handmatig gewijzigde refs) nog via lock gevonden worden.
       await creditSalesInvoiceForShopifyOrderFullRefund(shopifyOrderId, {
         wasPaid,
       });
