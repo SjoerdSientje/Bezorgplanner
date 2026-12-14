@@ -94,22 +94,58 @@ function KleurPicker({
   onSelect: (next: PlanningKleur) => void;
 }) {
   const [open, setOpen] = useState(false);
+  const [menuPos, setMenuPos] = useState<{ top: number; left: number } | null>(
+    null
+  );
   const wrapRef = useRef<HTMLDivElement | null>(null);
+  const btnRef = useRef<HTMLButtonElement | null>(null);
+  const menuRef = useRef<HTMLDivElement | null>(null);
+
+  const updateMenuPos = useCallback(() => {
+    const btn = btnRef.current;
+    if (!btn) return;
+    const rect = btn.getBoundingClientRect();
+    // Open naar rechts onder het bolletje, zodat groen/oranje niet
+    // achter de tabel-overflow verdwijnen.
+    const approxWidth = 168;
+    const left = Math.min(
+      Math.max(8, rect.left),
+      window.innerWidth - approxWidth - 8
+    );
+    setMenuPos({ top: rect.bottom + 6, left });
+  }, []);
 
   useEffect(() => {
     if (!open) return;
+    updateMenuPos();
     const onDoc = (e: MouseEvent) => {
-      if (!wrapRef.current?.contains(e.target as Node)) setOpen(false);
+      const t = e.target as Node;
+      if (wrapRef.current?.contains(t) || menuRef.current?.contains(t)) return;
+      setOpen(false);
     };
+    const onReposition = () => updateMenuPos();
     document.addEventListener("mousedown", onDoc);
-    return () => document.removeEventListener("mousedown", onDoc);
-  }, [open]);
+    window.addEventListener("scroll", onReposition, true);
+    window.addEventListener("resize", onReposition);
+    return () => {
+      document.removeEventListener("mousedown", onDoc);
+      window.removeEventListener("scroll", onReposition, true);
+      window.removeEventListener("resize", onReposition);
+    };
+  }, [open, updateMenuPos]);
 
   return (
     <div ref={wrapRef} className="relative inline-flex justify-center">
       <button
+        ref={btnRef}
         type="button"
-        onClick={() => setOpen((v) => !v)}
+        onClick={() => {
+          setOpen((v) => {
+            const next = !v;
+            if (next) updateMenuPos();
+            return next;
+          });
+        }}
         title={kleur ? KLEUR_LABEL[kleur] : "Kleur kiezen"}
         aria-haspopup="listbox"
         aria-expanded={open}
@@ -119,10 +155,12 @@ function KleurPicker({
             : "border-stone-300 bg-white"
         }`}
       />
-      {open && (
+      {open && menuPos && (
         <div
+          ref={menuRef}
           role="listbox"
-          className="absolute left-1/2 top-full z-30 mt-1 -translate-x-1/2 rounded-xl border border-stone-200 bg-white p-2 shadow-lg"
+          className="fixed z-[80] rounded-xl border border-stone-200 bg-white p-2 shadow-lg"
+          style={{ top: menuPos.top, left: menuPos.left }}
         >
           <div className="flex items-center gap-1.5">
             {PLANNING_KLEUREN.map((k) => (
