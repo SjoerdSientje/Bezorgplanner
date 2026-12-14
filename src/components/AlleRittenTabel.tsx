@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useCallback, useRef } from "react";
+import { useState, useCallback, useRef, useEffect } from "react";
 import ProductenCell from "@/components/ProductenCell";
 import OpmerkingKlantCell from "@/components/OpmerkingKlantCell";
 import {
@@ -9,7 +9,7 @@ import {
   useTableFillerCols,
 } from "@/lib/use-table-filler-cols";
 
-export type PlanningKleur = "groen" | "oranje" | "rood" | null;
+export type PlanningKleur = "groen" | "oranje" | "blauw" | "paars" | null;
 
 export type AlleRittenOrder = {
   id: string;
@@ -50,35 +50,120 @@ function extractWoonplaats(volledigAdres: string | null | undefined): string {
   return last || addr;
 }
 
-const KLEUR_CYCLE: PlanningKleur[] = [null, "groen", "oranje", "rood"];
-
-function nextKleur(current: PlanningKleur): PlanningKleur {
-  const idx = KLEUR_CYCLE.indexOf(current);
-  return KLEUR_CYCLE[(idx + 1) % KLEUR_CYCLE.length] ?? null;
-}
+const PLANNING_KLEUREN: Exclude<PlanningKleur, null>[] = [
+  "groen",
+  "oranje",
+  "blauw",
+  "paars",
+];
 
 const KLEUR_DOT: Record<string, string> = {
   groen: "bg-green-500",
   oranje: "bg-orange-400",
-  rood: "bg-red-500",
+  blauw: "bg-blue-500",
+  paars: "bg-purple-500",
 };
 
 const KLEUR_ROW: Record<string, string> = {
   groen: "bg-green-50",
   oranje: "bg-orange-50",
-  rood: "bg-red-50",
+  blauw: "bg-blue-50",
+  paars: "bg-purple-50",
 };
 
-function KleurDot({ kleur, onClick }: { kleur: PlanningKleur; onClick: () => void }) {
+const KLEUR_LABEL: Record<string, string> = {
+  groen: "Groen",
+  oranje: "Oranje",
+  blauw: "Blauw",
+  paars: "Paars",
+};
+
+function normalizePlanningKleur(raw: unknown): PlanningKleur {
+  const v = String(raw ?? "").trim().toLowerCase();
+  if (v === "groen" || v === "oranje" || v === "blauw" || v === "paars") {
+    return v;
+  }
+  return null;
+}
+
+function KleurPicker({
+  kleur,
+  onSelect,
+}: {
+  kleur: PlanningKleur;
+  onSelect: (next: PlanningKleur) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const wrapRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    const onDoc = (e: MouseEvent) => {
+      if (!wrapRef.current?.contains(e.target as Node)) setOpen(false);
+    };
+    document.addEventListener("mousedown", onDoc);
+    return () => document.removeEventListener("mousedown", onDoc);
+  }, [open]);
+
   return (
-    <button
-      type="button"
-      onClick={onClick}
-      title={kleur ?? "geen markering"}
-      className={`h-5 w-5 rounded-full border-2 transition hover:scale-110 ${
-        kleur ? `${KLEUR_DOT[kleur]} border-transparent` : "border-stone-300 bg-white"
-      }`}
-    />
+    <div ref={wrapRef} className="relative inline-flex justify-center">
+      <button
+        type="button"
+        onClick={() => setOpen((v) => !v)}
+        title={kleur ? KLEUR_LABEL[kleur] : "Kleur kiezen"}
+        aria-haspopup="listbox"
+        aria-expanded={open}
+        className={`h-5 w-5 rounded-full border-2 transition hover:scale-110 ${
+          kleur
+            ? `${KLEUR_DOT[kleur]} border-transparent`
+            : "border-stone-300 bg-white"
+        }`}
+      />
+      {open && (
+        <div
+          role="listbox"
+          className="absolute left-1/2 top-full z-30 mt-1 -translate-x-1/2 rounded-xl border border-stone-200 bg-white p-2 shadow-lg"
+        >
+          <div className="flex items-center gap-1.5">
+            {PLANNING_KLEUREN.map((k) => (
+              <button
+                key={k}
+                type="button"
+                role="option"
+                aria-selected={kleur === k}
+                title={KLEUR_LABEL[k]}
+                onClick={() => {
+                  onSelect(k);
+                  setOpen(false);
+                }}
+                className={`h-6 w-6 rounded-full border-2 transition hover:scale-110 ${
+                  KLEUR_DOT[k]
+                } ${
+                  kleur === k
+                    ? "border-koopje-black/40 ring-2 ring-koopje-orange/40"
+                    : "border-transparent"
+                }`}
+              />
+            ))}
+            <button
+              type="button"
+              role="option"
+              aria-selected={kleur == null}
+              title="Geen markering"
+              onClick={() => {
+                onSelect(null);
+                setOpen(false);
+              }}
+              className={`h-6 w-6 rounded-full border-2 bg-white transition hover:scale-110 ${
+                kleur == null
+                  ? "border-koopje-black/40 ring-2 ring-koopje-orange/40"
+                  : "border-stone-300"
+              }`}
+            />
+          </div>
+        </div>
+      )}
+    </div>
   );
 }
 
@@ -166,9 +251,8 @@ export default function AlleRittenTabel({
 }) {
   const [popup, setPopup] = useState<{ id: string; naam: string; opmerking: string } | null>(null);
 
-  const handleKleurClick = useCallback(
-    (order: AlleRittenOrder) => {
-      const next = nextKleur((order.planning_kleur as PlanningKleur) ?? null);
+  const handleKleurSelect = useCallback(
+    (order: AlleRittenOrder, next: PlanningKleur) => {
       onPatch(order.id, { planning_kleur: next });
       if (next === "oranje") {
         setPopup({
@@ -259,7 +343,7 @@ export default function AlleRittenTabel({
           </thead>
           <tbody>
             {orders.map((order) => {
-              const kleur = (order.planning_kleur as PlanningKleur) ?? null;
+              const kleur = normalizePlanningKleur(order.planning_kleur);
               const rowBg = kleur ? KLEUR_ROW[kleur] : "";
               const isOranje = kleur === "oranje";
               const woonplaats = extractWoonplaats(order.volledig_adres as string);
@@ -272,7 +356,10 @@ export default function AlleRittenTabel({
                 <tr key={order.id} className={`border-b border-stone-100 last:border-0 ${rowBg}`}>
                   {/* Kleur */}
                   <td className="border border-stone-200 px-2 py-1.5 text-center">
-                    <KleurDot kleur={kleur} onClick={() => handleKleurClick(order)} />
+                    <KleurPicker
+                      kleur={kleur}
+                      onSelect={(next) => handleKleurSelect(order, next)}
+                    />
                   </td>
 
                   {/* Voorkeursdatum */}

@@ -159,6 +159,14 @@ export default function OphaalOrdersPage() {
   const [gegevensOrder, setGegevensOrder] = useState<OphaalListItem | null>(
     null
   );
+  const [gegevensAchtergrond, setGegevensAchtergrond] = useState("");
+  const [gegevensAchtergrondSaving, setGegevensAchtergrondSaving] =
+    useState(false);
+  const [gegevensAchtergrondError, setGegevensAchtergrondError] = useState<
+    string | null
+  >(null);
+  const [gegevensAchtergrondSaved, setGegevensAchtergrondSaved] =
+    useState(false);
 
   // Shared form state
   const [regels, setRegels] = useState<DraftRegel[]>([]);
@@ -204,6 +212,41 @@ export default function OphaalOrdersPage() {
       setLoading(false);
     }
   }, []);
+
+  async function saveGegevensAchtergrond() {
+    if (!gegevensOrder) return;
+    setGegevensAchtergrondSaving(true);
+    setGegevensAchtergrondError(null);
+    setGegevensAchtergrondSaved(false);
+    try {
+      const next = gegevensAchtergrond.trim() || null;
+      const res = await fetch(`/api/orders/${gegevensOrder.id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ achtergrondverhaal: next }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data.error || "Opslaan mislukt");
+      }
+      setGegevensOrder((prev) =>
+        prev ? { ...prev, achtergrondverhaal: next } : prev
+      );
+      setOrders((prev) =>
+        prev.map((o) =>
+          o.id === gegevensOrder.id ? { ...o, achtergrondverhaal: next } : o
+        )
+      );
+      setGegevensAchtergrond(next ?? "");
+      setGegevensAchtergrondSaved(true);
+    } catch (e) {
+      setGegevensAchtergrondError(
+        e instanceof Error ? e.message : "Opslaan mislukt"
+      );
+    } finally {
+      setGegevensAchtergrondSaving(false);
+    }
+  }
 
   async function factureerWinkelafhaal(id: string) {
     setBusyId(id);
@@ -797,7 +840,14 @@ export default function OphaalOrdersPage() {
                         <div className="flex flex-wrap gap-2 sm:justify-end">
                           <button
                             type="button"
-                            onClick={() => setGegevensOrder(o)}
+                            onClick={() => {
+                              setGegevensOrder(o);
+                              setGegevensAchtergrond(
+                                String(o.achtergrondverhaal ?? "")
+                              );
+                              setGegevensAchtergrondError(null);
+                              setGegevensAchtergrondSaved(false);
+                            }}
                             className="rounded-lg border border-koopje-black/20 px-3 py-1.5 text-sm text-koopje-black hover:border-koopje-orange"
                           >
                             Gegevens
@@ -1622,8 +1672,42 @@ export default function OphaalOrdersPage() {
                 <dt className="text-xs font-medium uppercase tracking-wide text-koopje-black/45">
                   Achtergrondverhaal
                 </dt>
-                <dd className="mt-1 whitespace-pre-wrap text-sm text-koopje-black">
-                  {gegevensOrder.achtergrondverhaal?.trim() || "—"}
+                <dd className="mt-2 space-y-2">
+                  <textarea
+                    className="w-full rounded-xl border border-koopje-black/20 px-3 py-2 text-sm text-koopje-black outline-none focus:border-koopje-orange focus:ring-2 focus:ring-koopje-orange/20"
+                    rows={5}
+                    value={gegevensAchtergrond}
+                    onChange={(e) => {
+                      setGegevensAchtergrond(e.target.value);
+                      setGegevensAchtergrondSaved(false);
+                      setGegevensAchtergrondError(null);
+                    }}
+                    placeholder="Achtergrondverhaal…"
+                  />
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={
+                        gegevensAchtergrondSaving ||
+                        gegevensAchtergrond.trim() ===
+                          String(gegevensOrder.achtergrondverhaal ?? "").trim()
+                      }
+                      onClick={() => void saveGegevensAchtergrond()}
+                      className="rounded-xl bg-koopje-orange px-3 py-1.5 text-sm font-medium text-white hover:bg-koopje-orange/90 disabled:opacity-50"
+                    >
+                      {gegevensAchtergrondSaving
+                        ? "Opslaan…"
+                        : "Achtergrondverhaal opslaan"}
+                    </button>
+                    {gegevensAchtergrondSaved && (
+                      <span className="text-xs text-green-700">Opgeslagen</span>
+                    )}
+                    {gegevensAchtergrondError && (
+                      <span className="text-xs text-red-600">
+                        {gegevensAchtergrondError}
+                      </span>
+                    )}
+                  </div>
                 </dd>
               </div>
             </dl>
