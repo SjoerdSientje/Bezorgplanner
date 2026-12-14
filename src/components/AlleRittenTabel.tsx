@@ -60,14 +60,14 @@ const PLANNING_KLEUREN: Exclude<PlanningKleur, null>[] = [
 const KLEUR_DOT: Record<string, string> = {
   groen: "bg-green-500",
   oranje: "bg-orange-400",
-  blauw: "bg-blue-500",
+  blauw: "bg-sky-400",
   paars: "bg-purple-500",
 };
 
 const KLEUR_ROW: Record<string, string> = {
   groen: "bg-green-50",
   oranje: "bg-orange-50",
-  blauw: "bg-blue-50",
+  blauw: "bg-sky-50",
   paars: "bg-purple-50",
 };
 
