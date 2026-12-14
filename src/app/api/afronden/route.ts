@@ -613,9 +613,12 @@ export async function POST(request: NextRequest) {
     if (isOphaalWachtkamer) {
       updatePayload.opgehaald_at = nowIso;
       updatePayload.opgehaald_door = bezorgerNaam;
-      // Geen afgerond_at: de fiets is opgehaald, niet klaar.
+      // Geen afgerond_at: de fiets is opgehaald, niet klaar → Winkelreparaties.
       updatePayload.afgerond_at = null;
       updatePayload.ophalen_meegenomen_json = meegenomenVoorOpslaan ?? [];
+      updatePayload.winkel_status = "nieuw";
+      updatePayload.winkel_wacht_reden = null;
+      updatePayload.terugbrengen_intentie = "onbekend";
     } else {
       updatePayload.afgerond_at = nowIso;
     }

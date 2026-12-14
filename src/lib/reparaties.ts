@@ -11,12 +11,28 @@ import { getPointToPointDistanceKm } from "@/lib/google-travel-times";
 /** Arbeidsuur incl. 9% BTW (€45 excl.). */
 export const ARBEID_UUR_PRIJS_INCL = 49.05;
 
-export type ReparatieSoort = "reparatie_deur" | "reparatie_ophalen" | "reparatie_terugbrengen";
+export type ReparatieSoort =
+  | "reparatie_deur"
+  | "reparatie_ophalen"
+  | "reparatie_terugbrengen"
+  | "reparatie_winkel";
 export type ReparatieBetaalwijze = "contant" | "factuur";
 
-/** Productregels (Shopify + arbeid) gelden voor aan-huis én terugbrengen. */
+export type WinkelStatus =
+  | "nieuw"
+  | "wachtend"
+  | "claim_goedgekeurd"
+  | "klaar";
+export type WinkelWachtReden = "onderdeel" | "goedkeuring" | "schadeclaim";
+export type TerugbrengenIntentie = "ja" | "nee" | "onbekend";
+
+/** Productregels (Shopify + arbeid) gelden voor aan-huis, winkel én terugbrengen. */
 export function reparatieSoortHeeftProducten(soort: ReparatieSoort): boolean {
-  return soort === "reparatie_deur" || soort === "reparatie_terugbrengen";
+  return (
+    soort === "reparatie_deur" ||
+    soort === "reparatie_terugbrengen" ||
+    soort === "reparatie_winkel"
+  );
 }
 
 export type ReparatieOnderdeel = {
@@ -116,6 +132,8 @@ export function reparatieSoortProductenPrefix(soort: ReparatieSoort): string {
       return "Reparatie aan huis:";
     case "reparatie_terugbrengen":
       return "Terugbrengen:";
+    case "reparatie_winkel":
+      return "Winkelreparatie:";
     default:
       return "Reparatie:";
   }
@@ -698,6 +716,8 @@ export function reparatieSoortLabel(soort: ReparatieSoort): string {
       return "Ophalen";
     case "reparatie_terugbrengen":
       return "Terugbrengen";
+    case "reparatie_winkel":
+      return "Winkelreparatie";
     default:
       return soort;
   }

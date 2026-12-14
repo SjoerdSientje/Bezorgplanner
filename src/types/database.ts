@@ -8,14 +8,22 @@ export type OrderType =
   | 'reparatie_ophalen'
   | 'reparatie_terugbrengen'
   | 'reparatie_deur'
+  | 'reparatie_winkel'
   | 'mp_winkel';
 export type OrderStatus =
   | 'ritjes_vandaag'
   | 'gepland'
   | 'bezorgd'
   | 'mp_orders'
-  /** Ophaalrit gereden; wacht op terugbrengen of winkelafhaal. */
+  /** Ophaalrit gereden of winkelreparatie in werkplaats. */
   | 'opgehaald';
+export type WinkelStatus =
+  | 'nieuw'
+  | 'wachtend'
+  | 'claim_goedgekeurd'
+  | 'klaar';
+export type WinkelWachtReden = 'onderdeel' | 'goedkeuring' | 'schadeclaim';
+export type TerugbrengenIntentie = 'ja' | 'nee' | 'onbekend';
 export type SlotStatus = 'gepland' | 'onderweg' | 'afgerond';
 
 /** Orders-tabel (basis voor alle sheets) */
@@ -78,8 +86,21 @@ export interface Order {
   moneybird_estimate_id?: string | null;
   /** Offertenummer (bijv. 2026-0001). */
   moneybird_estimate_number?: string | null;
-  /** Ophaalrij afgehandeld via terugbrengen | winkelafhaal. */
-  ophalen_afgehandeld_via?: 'terugbrengen' | 'winkelafhaal' | null;
+  /** Ophaalrij afgehandeld via terugbrengen | winkelafhaal | zonder_vervolg | contant. */
+  ophalen_afgehandeld_via?:
+    | 'terugbrengen'
+    | 'winkelafhaal'
+    | 'zonder_vervolg'
+    | 'contant'
+    | null;
+  /** Werkplaatsstatus op Winkelreparaties. */
+  winkel_status?: WinkelStatus | null;
+  /** Reden bij winkel_status=wachtend. */
+  winkel_wacht_reden?: WinkelWachtReden | null;
+  /** Alleen overzicht: of fiets teruggebracht wordt. */
+  terugbrengen_intentie?: TerugbrengenIntentie | null;
+  /** Eigen risico % bij vergoeding via verzekering (winkelafhaal/terugbrengen). */
+  eigen_risico_pct?: number | null;
   /** Meegenomen sleutels/NFC bij ophaal (alleen "Ja"-items; id + aantal 1|2). */
   ophalen_meegenomen_json?:
     | Array<{ id: string; aantal: 1 | 2 } | string>

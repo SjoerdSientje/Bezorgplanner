@@ -21,10 +21,21 @@ export default function ReparatiesHubPage() {
           </div>
 
           <p className="text-koopje-black/70">
-            Prijzenlijst, nieuwe reparatie/ophalen/brengen-orders en geplande reparaties.
+            Winkelreparaties, prijzenlijst, geplande en afgeronde reparaties.
           </p>
 
           <ul className="mt-8 grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+            <li>
+              <Link
+                href="/reparaties/winkelreparaties"
+                className="block rounded-xl border border-koopje-black/10 bg-white p-5 shadow-sm transition hover:border-koopje-orange hover:shadow"
+              >
+                <span className="font-medium text-koopje-black">Winkelreparaties</span>
+                <span className="mt-1 block text-sm text-koopje-black/60">
+                  Werkplaats en opgehaalde fietsen afhandelen
+                </span>
+              </Link>
+            </li>
             <li>
               <Link
                 href="/reparaties/prijzenlijst"
@@ -33,17 +44,6 @@ export default function ReparatiesHubPage() {
                 <span className="font-medium text-koopje-black">Prijzenlijst reparaties</span>
                 <span className="mt-1 block text-sm text-koopje-black/60">
                   Standaardreparaties en voorrijkosten bewerken
-                </span>
-              </Link>
-            </li>
-            <li>
-              <Link
-                href="/reparaties/nieuw"
-                className="block rounded-xl border border-koopje-black/10 bg-white p-5 shadow-sm transition hover:border-koopje-orange hover:shadow"
-              >
-                <span className="font-medium text-koopje-black">Reparatie aanmaken</span>
-                <span className="mt-1 block text-sm text-koopje-black/60">
-                  Reparatie aan huis, ophalen of terugbrengen
                 </span>
               </Link>
             </li>
@@ -60,12 +60,12 @@ export default function ReparatiesHubPage() {
             </li>
             <li>
               <Link
-                href="/reparaties/ophaal-orders"
+                href="/reparaties/afgerond"
                 className="block rounded-xl border border-koopje-black/10 bg-white p-5 shadow-sm transition hover:border-koopje-orange hover:shadow"
               >
-                <span className="font-medium text-koopje-black">Ophaal orders</span>
+                <span className="font-medium text-koopje-black">Afgeronde reparaties</span>
                 <span className="mt-1 block text-sm text-koopje-black/60">
-                  Opgehaalde fietsen: terugbrengen of winkelafhaal
+                  Afgeronde reparatie-orders bekijken
                 </span>
               </Link>
             </li>

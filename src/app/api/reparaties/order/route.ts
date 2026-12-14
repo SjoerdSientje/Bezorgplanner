@@ -230,9 +230,12 @@ export async function POST(request: NextRequest) {
 
     const soort = String(body.soort ?? "") as ReparatieSoort;
     if (
-      !["reparatie_deur", "reparatie_ophalen", "reparatie_terugbrengen"].includes(
-        soort
-      )
+      ![
+        "reparatie_deur",
+        "reparatie_ophalen",
+        "reparatie_terugbrengen",
+        "reparatie_winkel",
+      ].includes(soort)
     ) {
       return NextResponse.json({ error: "Ongeldig type." }, { status: 400 });
     }
@@ -290,7 +293,8 @@ export async function POST(request: NextRequest) {
       soort === "reparatie_terugbrengen" && Boolean(body.fiets_ook_opgehaald);
 
     const productenNogNietBekend =
-      soort === "reparatie_deur" && Boolean(body.producten_nog_niet_bekend);
+      (soort === "reparatie_deur" || soort === "reparatie_winkel") &&
+      Boolean(body.producten_nog_niet_bekend);
 
     const standaardItems = await listReparatieStandaardItems(supabase, ownerEmail, {
       includeInactive: true,
@@ -312,26 +316,29 @@ export async function POST(request: NextRequest) {
     let voorrijKm: number | null = null;
     let voorrijBedrag: number | null = null;
     const voorrijOverride = parseVoorrijOverride(body as Record<string, unknown>);
-    try {
-      const vr = await calcVoorrijkostenForAddress(
-        supabase,
-        ownerEmail,
-        volledigAdres
-      );
-      voorrijKm = vr.km;
-      voorrijBedrag = pushVoorrijRegels(expanded, {
-        calculatedBasis: vr.bedrag,
-        overrideTotal: voorrijOverride,
-        fietsOokOpgehaald: fietsOokOpgehaald,
-      });
-    } catch (err) {
-      console.warn("[reparaties] voorrijkosten berekening:", err);
-      if (voorrijOverride != null) {
+    // Winkelreparatie: fiets al in de zaak — geen voorrijkosten.
+    if (soort !== "reparatie_winkel") {
+      try {
+        const vr = await calcVoorrijkostenForAddress(
+          supabase,
+          ownerEmail,
+          volledigAdres
+        );
+        voorrijKm = vr.km;
         voorrijBedrag = pushVoorrijRegels(expanded, {
-          calculatedBasis: 0,
+          calculatedBasis: vr.bedrag,
           overrideTotal: voorrijOverride,
           fietsOokOpgehaald: fietsOokOpgehaald,
         });
+      } catch (err) {
+        console.warn("[reparaties] voorrijkosten berekening:", err);
+        if (voorrijOverride != null) {
+          voorrijBedrag = pushVoorrijRegels(expanded, {
+            calculatedBasis: 0,
+            overrideTotal: voorrijOverride,
+            fietsOokOpgehaald: fietsOokOpgehaald,
+          });
+        }
       }
     }
 
@@ -343,7 +350,7 @@ export async function POST(request: NextRequest) {
       return NextResponse.json(
         {
           error:
-            soort === "reparatie_deur"
+            soort === "reparatie_deur" || soort === "reparatie_winkel"
               ? "Voeg minstens één reparatieregel toe, of kies ‘vul vrije tekst’."
               : "Voeg minstens één reparatieregel toe.",
         },
@@ -416,11 +423,17 @@ export async function POST(request: NextRequest) {
         ? "geen opmerking"
         : String(body.opmerking ?? "").trim() || null;
 
+    const isWinkel = soort === "reparatie_winkel";
+    const estimateAllowed =
+      soort === "reparatie_terugbrengen" ||
+      soort === "reparatie_winkel" ||
+      soort === "reparatie_deur";
+
     const insert = {
       owner_email: ownerEmail,
       source: "reparatie",
       type: soort,
-      status: "ritjes_vandaag",
+      status: isWinkel ? "opgehaald" : "ritjes_vandaag",
       order_nummer: orderNummer,
       naam,
       email: email || null,
@@ -429,8 +442,8 @@ export async function POST(request: NextRequest) {
       volledig_adres: volledigAdres,
       adres_url: mapsUrl,
       bel_link: belLink,
-      bezorgtijd_voorkeur: bezorgtijdVoorkeur,
-      datum_opmerking: datumOpmerking,
+      bezorgtijd_voorkeur: isWinkel ? null : bezorgtijdVoorkeur,
+      datum_opmerking: isWinkel ? null : datumOpmerking,
       opmerkingen_klant: opmerkingenKlant,
       achtergrondverhaal: String(body.achtergrondverhaal ?? "").trim() || null,
       aangemaakt_door: aangemaaktDoor,
@@ -451,18 +464,22 @@ export async function POST(request: NextRequest) {
       reparatie_regels_json: productenNogNietBekend
         ? []
         : stripVoorrijFromRegels(expanded),
-      meenemen_in_planning: defaultMeenemenInPlanning(new Date()),
+      meenemen_in_planning: isWinkel
+        ? false
+        : defaultMeenemenInPlanning(new Date()),
       datum: datumDb,
       mp_tags: null,
       moneybird_invoice_id: null as string | null,
-      moneybird_estimate_id:
-        soort === "reparatie_terugbrengen"
-          ? String(body.moneybird_estimate_id ?? "").trim() || null
-          : null,
-      moneybird_estimate_number:
-        soort === "reparatie_terugbrengen"
-          ? String(body.moneybird_estimate_number ?? "").trim() || null
-          : null,
+      moneybird_estimate_id: estimateAllowed
+        ? String(body.moneybird_estimate_id ?? "").trim() || null
+        : null,
+      moneybird_estimate_number: estimateAllowed
+        ? String(body.moneybird_estimate_number ?? "").trim() || null
+        : null,
+      winkel_status: isWinkel ? "nieuw" : null,
+      winkel_wacht_reden: null,
+      terugbrengen_intentie: isWinkel ? "onbekend" : null,
+      opgehaald_at: null,
     };
 
     const { data: order, error } = await supabase

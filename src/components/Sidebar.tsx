@@ -43,10 +43,10 @@ function buildGroups(mpPaused: boolean): NavGroup[] {
       id: "reparaties",
       label: "Reparaties",
       items: [
+        { href: "/reparaties/winkelreparaties", label: "Winkelreparaties" },
         { href: "/reparaties/prijzenlijst", label: "Prijzenlijst" },
-        { href: "/reparaties/nieuw", label: "Reparatie aanmaken" },
         { href: "/reparaties/gepland", label: "Geplande reparaties" },
-        { href: "/reparaties/ophaal-orders", label: "Ophaal orders" },
+        { href: "/reparaties/afgerond", label: "Afgeronde reparaties" },
       ],
     },
     {
