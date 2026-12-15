@@ -35,8 +35,11 @@ export async function GET(request: NextRequest) {
   const supabase = createClient(supabaseUrl, serviceKey);
 
   try {
+    // Klein + traag: voorkom dat deze cron de Moneybird-quota opeet
+    // waardoor Shopify-webhooks geen conceptfactuur meer kunnen maken (Berry-casus).
     const result = await reconcileUnpaidShopifyOrdersWithMoneybirdPaid(supabase, {
-      limit: 50,
+      limit: 15,
+      delayMs: 500,
     });
     return NextResponse.json({ ok: true, ...result });
   } catch (e) {

@@ -42,14 +42,14 @@ export async function GET(request: NextRequest) {
     request.nextUrl.searchParams.get("lookbackHours") ?? "72"
   );
   const maxCreates = Number(
-    request.nextUrl.searchParams.get("maxCreates") ?? "8"
+    request.nextUrl.searchParams.get("maxCreates") ?? "5"
   );
 
   try {
     const result = await backfillMissingShopifyDraftInvoices(supabase, {
       lookbackHours: Number.isFinite(lookbackHours) ? lookbackHours : 72,
-      maxCreates: Number.isFinite(maxCreates) ? maxCreates : 8,
-      delayMs: 1500,
+      maxCreates: Number.isFinite(maxCreates) ? maxCreates : 5,
+      delayMs: 2000,
     });
     return NextResponse.json({ ok: true, ...result });
   } catch (e) {

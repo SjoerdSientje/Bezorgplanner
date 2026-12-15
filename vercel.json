@@ -14,7 +14,7 @@
     },
     {
       "path": "/api/cron/moneybird-missing-invoices",
-      "schedule": "*/15 * * * *"
+      "schedule": "7-59/15 * * * *"
     }
   ]
 }

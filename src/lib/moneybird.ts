@@ -4163,23 +4163,41 @@ async function syncBezorgplannerPaymentFieldsFromShopifyOrder(
   return updated;
 }
 
+function isMoneybirdRateLimitError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err ?? "");
+  return msg.includes("429") || /retry later/i.test(msg);
+}
+
 /**
  * Onbetaalde Shopify-orders in BP waarvan de Moneybird-hoofdfactuur al `paid` is:
- * Shopify markAsPaid → BP volgt betaling uit Shopify.
+ * Shopify markAsPaid → BP krijgt betaling uit Shopify.
  * Vangt gemiste Moneybird paid-webhooks op (cron).
+ *
+ * Rate-limit vriendelijk: alleen via lock→invoice-id (1 GET), stop bij 429,
+ * kleine batches + korte pauze — webhooks krijgen voorrang op de MB-quota.
  */
 export async function reconcileUnpaidShopifyOrdersWithMoneybirdPaid(
   supabase: SupabaseClient,
-  opts?: { limit?: number }
-): Promise<{ checked: number; updated: number; shopifyMarked: number; errors: number }> {
-  const limit = Math.min(Math.max(opts?.limit ?? 40, 1), 100);
+  opts?: { limit?: number; delayMs?: number }
+): Promise<{
+  checked: number;
+  updated: number;
+  shopifyMarked: number;
+  errors: number;
+  skippedNoLock: number;
+  aborted429: boolean;
+}> {
+  const limit = Math.min(Math.max(opts?.limit ?? 15, 1), 40);
+  const delayMs = Math.min(Math.max(opts?.delayMs ?? 500, 0), 5_000);
+  // Ruimer ophalen: veel onbetaalde orders hebben nog geen MB-lock.
+  const fetchLimit = Math.min(limit * 4, 120);
   const { data: unpaid, error } = await supabase
     .from("orders")
     .select("id, order_id, order_nummer, te_betalen, betaald")
     .eq("source", "shopify")
     .or("betaald.eq.false,te_betalen.gt.0")
     .order("created_at", { ascending: false })
-    .limit(limit);
+    .limit(fetchLimit);
 
   if (error) {
     throw new Error(`Unpaid orders ophalen mislukt: ${error.message}`);
@@ -4189,19 +4207,37 @@ export async function reconcileUnpaidShopifyOrdersWithMoneybirdPaid(
   let updated = 0;
   let shopifyMarked = 0;
   let errors = 0;
+  let skippedNoLock = 0;
+  let aborted429 = false;
   const seen = new Set<string>();
 
   for (const row of unpaid ?? []) {
+    if (checked >= limit) break;
     const shopifyOrderId = String(row.order_id ?? "").trim();
     if (!shopifyOrderId || seen.has(shopifyOrderId)) continue;
     seen.add(shopifyOrderId);
-    checked += 1;
 
     try {
-      const invoice = await findShopifyMainInvoice(shopifyOrderId, supabase);
-      if (!invoice?.id) continue;
-      const full = (await fetchSalesInvoiceById(invoice.id)) ?? invoice;
-      if (String(full.state ?? "").toLowerCase() !== "paid") continue;
+      // Geen dure findShopifyMainInvoice (meerdere MB-zoekcalls).
+      // Zonder lock → geen bekende hoofdfactuur → skip (naloop maakt concept elders).
+      const { data: lockRow } = await supabase
+        .from("moneybird_shopify_invoice_locks")
+        .select("moneybird_invoice_id")
+        .eq("shopify_order_id", shopifyOrderId)
+        .maybeSingle();
+      const invoiceId = String(lockRow?.moneybird_invoice_id ?? "").trim();
+      if (!invoiceId) {
+        skippedNoLock += 1;
+        continue;
+      }
+
+      checked += 1;
+      const full = await fetchSalesInvoiceById(invoiceId);
+      if (!full?.id) continue;
+      if (String(full.state ?? "").toLowerCase() !== "paid") {
+        if (delayMs > 0) await sleepMs(delayMs);
+        continue;
+      }
 
       const result = await markOrdersPaidFromMoneybirdShopifyInvoice(
         supabase,
@@ -4216,6 +4252,7 @@ export async function reconcileUnpaidShopifyOrdersWithMoneybirdPaid(
           full.invoice_id ?? full.id
         );
       }
+      if (delayMs > 0) await sleepMs(delayMs);
     } catch (err) {
       errors += 1;
       console.error(
@@ -4223,10 +4260,24 @@ export async function reconcileUnpaidShopifyOrdersWithMoneybirdPaid(
         shopifyOrderId,
         err instanceof Error ? err.message : err
       );
+      if (isMoneybirdRateLimitError(err)) {
+        aborted429 = true;
+        console.warn(
+          "[moneybird] reconcile gestopt na 429 — webhooks ontzien, volgende cron pakt rest"
+        );
+        break;
+      }
     }
   }
 
-  return { checked, updated, shopifyMarked, errors };
+  return {
+    checked,
+    updated,
+    shopifyMarked,
+    errors,
+    skippedNoLock,
+    aborted429,
+  };
 }
 
 /**
@@ -4269,8 +4320,8 @@ export async function backfillMissingShopifyDraftInvoices(
     Math.max(opts?.lookbackHours ?? 72, 1),
     24 * 14
   );
-  const maxCreates = Math.min(Math.max(opts?.maxCreates ?? 8, 1), 25);
-  const delayMs = Math.min(Math.max(opts?.delayMs ?? 1500, 0), 10_000);
+  const maxCreates = Math.min(Math.max(opts?.maxCreates ?? 5, 1), 15);
+  const delayMs = Math.min(Math.max(opts?.delayMs ?? 2000, 0), 10_000);
   const sinceIso = new Date(
     Date.now() - lookbackHours * 60 * 60 * 1000
   ).toISOString();
@@ -4323,28 +4374,8 @@ export async function backfillMissingShopifyDraftInvoices(
         continue;
       }
 
-      const existing = await findShopifyMainInvoice(shopifyOrderId, supabase);
-      if (existing?.id) {
-        // Factuur bestaat wél, lock ontbreekt → lock herstellen zonder nieuwe create.
-        try {
-          await supabase.from("moneybird_shopify_invoice_locks").upsert(
-            {
-              shopify_order_id: shopifyOrderId,
-              moneybird_invoice_id: existing.id,
-            },
-            { onConflict: "shopify_order_id" }
-          );
-        } catch (lockErr) {
-          console.warn(
-            "[moneybird] naloop lock-herstel mislukt",
-            shopifyOrderId,
-            lockErr instanceof Error ? lockErr.message : lockErr
-          );
-        }
-        skipped += 1;
-        continue;
-      }
-
+      // Geen lock → geen dure MB-zoekactie hier; create is idempotent
+      // (vindt bestaande factuur / claimt lock zelf).
       missing += 1;
       const shopifyOrder = await fetchShopifyOrderById(shopifyOrderId);
       if (!shopifyOrder) {
@@ -4395,8 +4426,13 @@ export async function backfillMissingShopifyDraftInvoices(
         row.order_nummer ?? shopifyOrderId,
         msg
       );
-      // Bij aanhoudende 429: stop deze run (volgende cron pakt rest).
-      if (msg.includes("429")) break;
+      // Bij aanhoudende 429: stop deze run (webhooks ontzien).
+      if (isMoneybirdRateLimitError(err)) {
+        console.warn(
+          "[moneybird] naloop gestopt na 429 — webhooks ontzien, volgende cron pakt rest"
+        );
+        break;
+      }
     }
   }
 
