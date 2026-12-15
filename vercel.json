@@ -11,6 +11,10 @@
     {
       "path": "/api/cron/moneybird-paid-sync",
       "schedule": "*/15 * * * *"
+    },
+    {
+      "path": "/api/cron/moneybird-missing-invoices",
+      "schedule": "*/15 * * * *"
     }
   ]
 }
