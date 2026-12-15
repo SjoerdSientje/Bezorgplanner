@@ -5,6 +5,7 @@ import {
   useCallback,
   useEffect,
   useMemo,
+  useRef,
   useState,
   type ReactNode,
 } from "react";
@@ -68,8 +69,12 @@ type WinkelOrder = {
   winkel_status?: WinkelStatus | null;
   winkel_wacht_reden?: WinkelWachtReden | null;
   terugbrengen_intentie?: TerugbrengenIntentie | null;
+  eigen_risico_pct?: number | string | null;
   ophalen_meegenomen_json?: unknown;
   voorrij_bedrag?: number | string | null;
+  aangemaakt_door?: string | null;
+  opgehaald_door?: string | null;
+  created_at?: string | null;
   updated_at?: string | null;
 };
 
@@ -101,7 +106,16 @@ type DraftRegel = {
   arbeid_uren: string;
 };
 
-type VervolgStep = "keuze" | "terugbrengen" | "winkelafhaal" | "contant";
+type VervolgStep = "keuze" | "terugbrengen" | "winkelafhaal";
+
+function insuranceSplitAmounts(totaal: number, pct: number) {
+  const eigen =
+    Math.round(
+      ((Math.max(0, totaal) * Math.min(100, Math.max(0, pct))) / 100) * 100
+    ) / 100;
+  const verzekering = Math.round((Math.max(0, totaal) - eigen) * 100) / 100;
+  return { eigen, verzekering };
+}
 
 function mkKey() {
   return `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
@@ -153,7 +167,7 @@ function voorrijString(value: number | string | null | undefined): string {
 function statusRowClass(status: WinkelStatus | null | undefined): string {
   switch (status) {
     case "wachtend":
-      return "bg-amber-100";
+      return "bg-orange-300/70";
     case "claim_goedgekeurd":
       return "bg-sky-100";
     case "klaar":
@@ -166,7 +180,7 @@ function statusRowClass(status: WinkelStatus | null | undefined): string {
 function intentieLabel(value: TerugbrengenIntentie): string {
   if (value === "ja") return "Ja";
   if (value === "nee") return "Nee";
-  return "Onbekend";
+  return "Nog niet bekend";
 }
 
 function apiErrorMessage(
@@ -229,29 +243,79 @@ function ModalShell({
   );
 }
 
-function InlineNote({
-  label,
-  value,
-  onSave,
+function NotesPreviewCell({
+  achtergrond,
+  opmerkingen,
+  onOpen,
 }: {
-  label: string;
-  value: string;
-  onSave: (next: string) => Promise<void>;
+  achtergrond: string;
+  opmerkingen: string;
+  onOpen: () => void;
 }) {
-  const [draft, setDraft] = useState(value);
+  const preview = [achtergrond, opmerkingen].filter((s) => s.trim()).join(" · ");
+  return (
+    <button
+      type="button"
+      onClick={onOpen}
+      className="block w-full min-w-[14rem] rounded-lg border border-stone-200 bg-white px-2.5 py-2 text-left hover:border-koopje-orange"
+    >
+      <span className="line-clamp-3 whitespace-pre-wrap text-sm text-koopje-black">
+        {preview || "—"}
+      </span>
+      <span className="mt-1 block text-[10px] text-koopje-orange">
+        Open volledig
+      </span>
+    </button>
+  );
+}
+
+function NotesDialog({
+  order,
+  onClose,
+  onSaveField,
+}: {
+  order: WinkelOrder;
+  onClose: () => void;
+  onSaveField: (
+    field: "achtergrondverhaal" | "opmerkingen_klant",
+    value: string
+  ) => Promise<void>;
+}) {
+  const [achtergrond, setAchtergrond] = useState(
+    String(order.achtergrondverhaal ?? "")
+  );
+  const [opmerkingen, setOpmerkingen] = useState(
+    String(order.opmerkingen_klant ?? "")
+  );
   const [saving, setSaving] = useState(false);
+  const [savedHint, setSavedHint] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const snapshotRef = useRef({
+    achtergrond: String(order.achtergrondverhaal ?? ""),
+    opmerkingen: String(order.opmerkingen_klant ?? ""),
+  });
 
   useEffect(() => {
-    setDraft(value);
-  }, [value]);
+    const nextA = String(order.achtergrondverhaal ?? "");
+    const nextO = String(order.opmerkingen_klant ?? "");
+    setAchtergrond(nextA);
+    setOpmerkingen(nextO);
+    snapshotRef.current = { achtergrond: nextA, opmerkingen: nextO };
+  }, [order.id, order.achtergrondverhaal, order.opmerkingen_klant]);
 
-  async function commit() {
-    if (draft.trim() === value.trim()) return;
+  async function persist(
+    field: "achtergrondverhaal" | "opmerkingen_klant",
+    value: string
+  ) {
+    const key = field === "achtergrondverhaal" ? "achtergrond" : "opmerkingen";
+    if (value.trim() === snapshotRef.current[key].trim()) return;
     setSaving(true);
     setError(null);
     try {
-      await onSave(draft);
+      await onSaveField(field, value);
+      snapshotRef.current[key] = value;
+      setSavedHint("Opgeslagen");
+      window.setTimeout(() => setSavedHint(null), 1500);
     } catch (e) {
       setError(e instanceof Error ? e.message : "Opslaan mislukt");
     } finally {
@@ -260,20 +324,47 @@ function InlineNote({
   }
 
   return (
-    <label className="block min-w-[14rem] text-xs">
-      <span className="text-koopje-black/50">{label}</span>
-      <textarea
-        rows={2}
-        value={draft}
-        onChange={(e) => setDraft(e.target.value)}
-        onBlur={() => void commit()}
-        className="mt-0.5 w-full rounded-lg border border-stone-200 bg-white px-2 py-1 text-sm text-koopje-black outline-none focus:border-koopje-orange focus:ring-2 focus:ring-koopje-orange/20"
-      />
-      {saving ? (
-        <span className="text-[10px] text-koopje-black/45">Opslaan…</span>
-      ) : null}
-      {error ? <span className="text-[10px] text-red-600">{error}</span> : null}
-    </label>
+    <ModalShell
+      title="Achtergrond & opmerkingen"
+      subtitle={order.naam || order.order_nummer || undefined}
+      label="Notities"
+      wide
+      onClose={onClose}
+    >
+      <div className="space-y-4">
+        <label className="block text-sm">
+          <span className="font-medium text-koopje-black">Achtergrondverhaal</span>
+          <textarea
+            rows={10}
+            value={achtergrond}
+            onChange={(e) => setAchtergrond(e.target.value)}
+            onBlur={() => void persist("achtergrondverhaal", achtergrond)}
+            className="mt-1 w-full rounded-xl border border-stone-200 px-3 py-2 text-sm outline-none focus:border-koopje-orange focus:ring-2 focus:ring-koopje-orange/20"
+          />
+        </label>
+        <label className="block text-sm">
+          <span className="font-medium text-koopje-black">Opmerkingen</span>
+          <textarea
+            rows={8}
+            value={opmerkingen}
+            onChange={(e) => setOpmerkingen(e.target.value)}
+            onBlur={() => void persist("opmerkingen_klant", opmerkingen)}
+            className="mt-1 w-full rounded-xl border border-stone-200 px-3 py-2 text-sm outline-none focus:border-koopje-orange focus:ring-2 focus:ring-koopje-orange/20"
+          />
+        </label>
+        <div className="flex items-center justify-between gap-3 text-xs">
+          <span className="text-koopje-black/50">
+            Wijzigingen worden automatisch opgeslagen.
+          </span>
+          {saving ? (
+            <span className="text-koopje-black/45">Opslaan…</span>
+          ) : savedHint ? (
+            <span className="text-green-700">{savedHint}</span>
+          ) : null}
+        </div>
+        {error ? <p className="text-sm text-red-600">{error}</p> : null}
+      </div>
+    </ModalShell>
   );
 }
 
@@ -458,6 +549,18 @@ function GegevensDialog({
             className="mt-1 w-full rounded-xl border border-stone-200 px-3 py-2 text-sm outline-none focus:border-koopje-orange focus:ring-2 focus:ring-koopje-orange/20"
           />
         </label>
+        <div className="rounded-xl border border-stone-200 bg-stone-50 px-3 py-2.5 text-sm text-koopje-black/80">
+          <p>
+            <span className="text-koopje-black/50">Aangemaakt door:</span>{" "}
+            {order.aangemaakt_door?.trim() || "—"}
+          </p>
+          {order.type === "reparatie_ophalen" ? (
+            <p className="mt-1">
+              <span className="text-koopje-black/50">Opgehaald door:</span>{" "}
+              {order.opgehaald_door?.trim() || "—"}
+            </p>
+          ) : null}
+        </div>
         {error && <p className="text-sm text-red-600">{error}</p>}
         <button
           type="button"
@@ -512,8 +615,13 @@ function VervolgModal({
   const [meegenomenTerug, setMeegenomenTerug] = useState<Record<string, boolean>>(
     {}
   );
-  const [verzekering, setVerzekering] = useState(false);
-  const [eigenRisicoPct, setEigenRisicoPct] = useState("");
+  const initialEigenRisico = asNumber(order.eigen_risico_pct);
+  const [verzekering, setVerzekering] = useState(
+    initialEigenRisico != null
+  );
+  const [eigenRisicoPct, setEigenRisicoPct] = useState(
+    initialEigenRisico != null ? String(initialEigenRisico) : ""
+  );
 
   const factuurSoort: ReparatieSoort =
     step === "winkelafhaal" ? "reparatie_ophalen" : "reparatie_terugbrengen";
@@ -554,6 +662,14 @@ function VervolgModal({
   const voorrijTotaal =
     step === "terugbrengen" ? voorrijOphalenNum + voorrijTerugNum : voorrijOphalenNum;
   const totaal = subtotaalRegels + voorrijTotaal;
+  const eigenRisicoPctNum = parseFloat(eigenRisicoPct.replace(",", "."));
+  const verzekeringSplit =
+    verzekering &&
+    betaalwijze === "factuur" &&
+    Number.isFinite(eigenRisicoPctNum) &&
+    totaal > 0
+      ? insuranceSplitAmounts(totaal, eigenRisicoPctNum)
+      : null;
 
   const defaultProductenKolom = useMemo(() => {
     return buildReparatieProductenKolom({
@@ -856,36 +972,12 @@ function VervolgModal({
         ? ` Offertenummer: ${data.estimateNumber}.`
         : "";
       onDone(
-        `Winkelafhaal afgerond; conceptofferte aangemaakt (niet verzonden).${nr}`
+        betaalwijze === "contant"
+          ? "Winkelafhaal contant afgerond (geen factuur; voorraad afgeschreven)."
+          : `Winkelafhaal afgerond; conceptofferte aangemaakt (niet verzonden).${nr}`
       );
     } catch (e) {
       setError(e instanceof Error ? e.message : "Afronden mislukt");
-    } finally {
-      setSaving(false);
-    }
-  }
-
-  async function submitContant() {
-    setSaving(true);
-    setError(null);
-    try {
-      const res = await fetch(
-        `/api/reparaties/winkelreparaties/${order.id}/contant`,
-        {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({}),
-        }
-      );
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok) {
-        throw new Error(
-          apiErrorMessage(data, res.status, "Contant afhandelen mislukt")
-        );
-      }
-      onDone("Reparatie contant afgehandeld.");
-    } catch (e) {
-      setError(e instanceof Error ? e.message : "Contant afhandelen mislukt");
     } finally {
       setSaving(false);
     }
@@ -900,9 +992,7 @@ function VervolgModal({
           ? "Vervolg"
           : step === "terugbrengen"
             ? "Terugbrengen"
-            : step === "winkelafhaal"
-              ? "Ophalen in winkel"
-              : "Contant"
+            : "Ophalen in winkel"
       }
       subtitle={`${order.naam || "Naamloos"}${
         order.order_nummer ? ` · ${order.order_nummer}` : ""
@@ -938,49 +1028,9 @@ function VervolgModal({
           >
             Ophalen in winkel (winkelafhaal)
             <span className="mt-0.5 block text-xs font-normal text-koopje-black/55">
-              Conceptofferte; de klant haalt de fiets op
+              Producten invoeren; factuur of contant
             </span>
           </button>
-          <button
-            type="button"
-            onClick={() => setStep("contant")}
-            className="rounded-xl border border-stone-200 px-4 py-3 text-left text-sm font-medium text-koopje-black hover:border-koopje-orange"
-          >
-            Contant
-            <span className="mt-0.5 block text-xs font-normal text-koopje-black/55">
-              Afronden zonder factuur
-            </span>
-          </button>
-        </div>
-      )}
-
-      {step === "contant" && (
-        <div className="space-y-4">
-          <p className="text-sm text-koopje-black/70">
-            Deze reparatie wordt contant afgehandeld. Er wordt geen factuur of
-            offerte gemaakt.
-          </p>
-          <div className="flex flex-wrap gap-2">
-            <button
-              type="button"
-              disabled={saving}
-              onClick={() => void submitContant()}
-              className="rounded-xl bg-koopje-orange px-4 py-2.5 text-sm font-semibold text-white hover:bg-koopje-orange/90 disabled:opacity-50"
-            >
-              {saving ? "Bezig…" : "Contant afhandelen"}
-            </button>
-            <button
-              type="button"
-              disabled={saving}
-              onClick={() => {
-                setError(null);
-                setStep("keuze");
-              }}
-              className="rounded-xl border border-stone-200 px-4 py-2.5 text-sm text-koopje-black hover:bg-stone-50"
-            >
-              Terug
-            </button>
-          </div>
         </div>
       )}
 
@@ -989,7 +1039,9 @@ function VervolgModal({
           <p className="text-sm text-koopje-black/60">
             {step === "terugbrengen"
               ? "Nieuwe terugbreng-order (gaat naar ritjes vandaag)."
-              : "Conceptofferte aanmaken; order gaat naar bezorgde orders."}
+              : betaalwijze === "contant"
+                ? "Producten invoeren voor voorraad; geen factuur of offerte."
+                : "Conceptofferte aanmaken; order gaat naar bezorgde orders."}
           </p>
 
           <label className="block text-sm">
@@ -1015,9 +1067,13 @@ function VervolgModal({
               <input
                 type="radio"
                 checked={betaalwijze === "contant"}
-                onChange={() => setBetaalwijze("contant")}
+                onChange={() => {
+                  setBetaalwijze("contant");
+                  setVerzekering(false);
+                  setEigenRisicoPct("");
+                }}
               />
-              Contant
+              Contant (geen factuur, wel voorraad afschrijven)
             </label>
           </fieldset>
 
@@ -1421,27 +1477,54 @@ function VervolgModal({
             </section>
           )}
 
-          <label className="flex items-center gap-2 text-sm text-koopje-black">
-            <input
-              type="checkbox"
-              className="accent-koopje-orange"
-              checked={verzekering}
-              onChange={(e) => setVerzekering(e.target.checked)}
-            />
-            Vergoeding via verzekering
-          </label>
-          {verzekering && (
-            <label className="block text-sm">
-              Eigen risico (%)
-              <input
-                type="text"
-                inputMode="decimal"
-                value={eigenRisicoPct}
-                onChange={(e) => setEigenRisicoPct(e.target.value)}
-                placeholder="bijv. 10"
-                className="mt-1 w-full rounded-xl border border-koopje-black/20 px-3 py-2 text-sm outline-none focus:border-koopje-orange focus:ring-2 focus:ring-koopje-orange/20"
-              />
-            </label>
+          {betaalwijze === "factuur" && (
+            <>
+              <label className="flex items-center gap-2 text-sm text-koopje-black">
+                <input
+                  type="checkbox"
+                  className="accent-koopje-orange"
+                  checked={verzekering}
+                  onChange={(e) => setVerzekering(e.target.checked)}
+                />
+                Vergoeding via verzekering
+              </label>
+              {verzekering && (
+                <label className="block text-sm">
+                  Eigen risico (%)
+                  <input
+                    type="text"
+                    inputMode="decimal"
+                    value={eigenRisicoPct}
+                    onChange={(e) => setEigenRisicoPct(e.target.value)}
+                    placeholder="bijv. 10"
+                    className="mt-1 w-full rounded-xl border border-koopje-black/20 px-3 py-2 text-sm outline-none focus:border-koopje-orange focus:ring-2 focus:ring-koopje-orange/20"
+                  />
+                </label>
+              )}
+              {verzekeringSplit && (
+                <div className="rounded-xl border border-orange-200 bg-orange-50 px-4 py-3 text-sm text-koopje-black">
+                  <p className="font-medium">Factuurverdeling</p>
+                  <p className="mt-1">
+                    Totaal:{" "}
+                    <span className="tabular-nums font-semibold">
+                      €{totaal.toFixed(2)}
+                    </span>
+                  </p>
+                  <p className="mt-1">
+                    Klant (eigen risico {eigenRisicoPctNum}%):{" "}
+                    <span className="tabular-nums font-semibold">
+                      €{verzekeringSplit.eigen.toFixed(2)}
+                    </span>
+                  </p>
+                  <p>
+                    Verzekering:{" "}
+                    <span className="tabular-nums font-semibold">
+                      €{verzekeringSplit.verzekering.toFixed(2)}
+                    </span>
+                  </p>
+                </div>
+              )}
+            </>
           )}
 
           <div className="flex flex-wrap gap-2">
@@ -1459,7 +1542,9 @@ function VervolgModal({
                 ? "Bezig…"
                 : step === "terugbrengen"
                   ? "Terugbreng-order aanmaken"
-                  : "Winkelafhaal afronden + offerte"}
+                  : betaalwijze === "contant"
+                    ? "Winkelafhaal contant afronden"
+                    : "Winkelafhaal afronden + offerte"}
             </button>
             <button
               type="button"
@@ -1492,6 +1577,7 @@ function WinkelreparatiesPage() {
   const [createOpen, setCreateOpen] = useState(false);
   const [statusOrder, setStatusOrder] = useState<WinkelOrder | null>(null);
   const [gegevensOrder, setGegevensOrder] = useState<WinkelOrder | null>(null);
+  const [notesOrder, setNotesOrder] = useState<WinkelOrder | null>(null);
   const [vervolgOrder, setVervolgOrder] = useState<WinkelOrder | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
 
@@ -1546,8 +1632,15 @@ function WinkelreparatiesPage() {
     const data = await res.json().catch(() => ({}));
     if (!res.ok) throw new Error(data.error || "Opslaan mislukt");
     if (data.order) {
+      const next = data.order as WinkelOrder;
       setOrders((prev) =>
-        prev.map((o) => (o.id === id ? { ...o, ...data.order } : o))
+        prev.map((o) => (o.id === id ? { ...o, ...next } : o))
+      );
+      setNotesOrder((prev) =>
+        prev && prev.id === id ? { ...prev, ...next } : prev
+      );
+      setGegevensOrder((prev) =>
+        prev && prev.id === id ? { ...prev, ...next } : prev
       );
     }
   }
@@ -1687,7 +1780,6 @@ function WinkelreparatiesPage() {
                 </thead>
                 <tbody>
                   {orders.map((order) => {
-                    const klaar = order.winkel_status === "klaar";
                     const opgehaald =
                       opgehaaldJaNee({ type: order.type as OrderType }) === "ja"
                         ? "Ja"
@@ -1695,9 +1787,9 @@ function WinkelreparatiesPage() {
                     return (
                       <tr
                         key={order.id}
-                        className={`border-b border-stone-200/80 align-top ${statusRowClass(order.winkel_status)}`}
+                        className={`border-b-2 border-stone-400 align-top ${statusRowClass(order.winkel_status)}`}
                       >
-                        <td className="px-3 py-2">
+                        <td className="px-3 py-3">
                           <button
                             type="button"
                             onClick={() => setStatusOrder(order)}
@@ -1712,10 +1804,10 @@ function WinkelreparatiesPage() {
                             ) : null}
                           </button>
                         </td>
-                        <td className="whitespace-nowrap px-3 py-2 text-koopje-black">
+                        <td className="whitespace-nowrap px-3 py-3 text-koopje-black">
                           {opgehaald}
                         </td>
-                        <td className="px-3 py-2 font-medium text-koopje-black">
+                        <td className="px-3 py-3 font-medium text-koopje-black">
                           {order.naam || "—"}
                           {order.order_nummer ? (
                             <span className="mt-0.5 block text-xs font-normal text-koopje-black/50">
@@ -1723,17 +1815,21 @@ function WinkelreparatiesPage() {
                             </span>
                           ) : null}
                         </td>
-                        <td className="min-w-[16rem] px-2 py-1">
+                        <td className="min-w-[16rem] px-2 py-2">
                           <ProductenCell
                             value={order.producten ?? ""}
                             lineItemsJson={lineItemsJsonString(order.line_items_json)}
                             bestellingTotaalPrijs={asNumber(order.bestelling_totaal_prijs)}
+                            eigenRisicoPct={asNumber(order.eigen_risico_pct)}
                             onSaveMulti={async (fields) => {
+                              await patchWinkel(order.id, fields);
+                            }}
+                            onSaveInsurance={async (fields) => {
                               await patchWinkel(order.id, fields);
                             }}
                           />
                         </td>
-                        <td className="px-3 py-2">
+                        <td className="px-3 py-3">
                           <button
                             type="button"
                             onClick={() => setGegevensOrder(order)}
@@ -1742,60 +1838,37 @@ function WinkelreparatiesPage() {
                             Gegevens
                           </button>
                         </td>
-                        <td className="px-3 py-2">
-                          <div className="space-y-2">
-                            <InlineNote
-                              label="Achtergrondverhaal"
-                              value={String(order.achtergrondverhaal ?? "")}
-                              onSave={(next) =>
-                                patchWinkel(order.id, {
-                                  achtergrondverhaal: next.trim() || null,
-                                })
-                              }
-                            />
-                            <InlineNote
-                              label="Opmerkingen"
-                              value={String(order.opmerkingen_klant ?? "")}
-                              onSave={(next) =>
-                                patchWinkel(order.id, {
-                                  opmerkingen_klant: next.trim() || null,
-                                })
-                              }
-                            />
-                          </div>
+                        <td className="px-3 py-3">
+                          <NotesPreviewCell
+                            achtergrond={String(order.achtergrondverhaal ?? "")}
+                            opmerkingen={String(order.opmerkingen_klant ?? "")}
+                            onOpen={() => setNotesOrder(order)}
+                          />
                         </td>
-                        <td className="px-3 py-2">
-                          <label className="block text-xs text-koopje-black/50">
-                            Intentie
-                            <select
-                              value={order.terugbrengen_intentie ?? ""}
-                              onChange={(e) => {
-                                const value = e.target.value as TerugbrengenIntentie;
-                                if (!TERUGBRENGEN_INTENTIES.includes(value)) return;
-                                void setIntentie(order, value);
-                              }}
-                              className="mt-0.5 block rounded-lg border border-stone-300 bg-white px-2 py-1.5 text-sm text-koopje-black outline-none focus:border-koopje-orange"
-                            >
-                              <option value="">Kies…</option>
-                              {TERUGBRENGEN_INTENTIES.map((item) => (
-                                <option key={item} value={item}>
-                                  {intentieLabel(item)}
-                                </option>
-                              ))}
-                            </select>
-                          </label>
+                        <td className="px-3 py-3">
+                          <select
+                            value={order.terugbrengen_intentie ?? "onbekend"}
+                            onChange={(e) => {
+                              const value = e.target.value as TerugbrengenIntentie;
+                              if (!TERUGBRENGEN_INTENTIES.includes(value)) return;
+                              void setIntentie(order, value);
+                            }}
+                            aria-label="Terugbrengen"
+                            className="block rounded-lg border border-stone-300 bg-white px-2 py-1.5 text-sm text-koopje-black outline-none focus:border-koopje-orange"
+                          >
+                            {TERUGBRENGEN_INTENTIES.map((item) => (
+                              <option key={item} value={item}>
+                                {intentieLabel(item)}
+                              </option>
+                            ))}
+                          </select>
                         </td>
-                        <td className="px-3 py-2">
+                        <td className="px-3 py-3">
                           <button
                             type="button"
-                            disabled={!klaar}
-                            title={
-                              klaar
-                                ? "Vervolg kiezen"
-                                : "Zet de status eerst op Klaar"
-                            }
+                            title="Vervolg kiezen"
                             onClick={() => setVervolgOrder(order)}
-                            className="rounded-lg bg-koopje-orange px-3 py-1.5 text-sm font-medium text-white hover:bg-koopje-orange/90 disabled:cursor-not-allowed disabled:bg-stone-300 disabled:text-stone-600"
+                            className="rounded-lg bg-koopje-orange px-3 py-1.5 text-sm font-medium text-white hover:bg-koopje-orange/90"
                           >
                             Vervolg
                           </button>
@@ -1913,6 +1986,19 @@ function WinkelreparatiesPage() {
           order={gegevensOrder}
           onClose={() => setGegevensOrder(null)}
           onSave={(fields) => patchWinkel(gegevensOrder.id, fields)}
+        />
+      )}
+
+      {notesOrder && (
+        <NotesDialog
+          key={notesOrder.id}
+          order={notesOrder}
+          onClose={() => setNotesOrder(null)}
+          onSaveField={async (field, value) => {
+            await patchWinkel(notesOrder.id, {
+              [field]: value.trim() || null,
+            });
+          }}
         />
       )}
 

@@ -98,6 +98,24 @@ export async function PATCH(request: NextRequest, context: Ctx) {
       patch.bestelling_totaal_prijs = Number.isFinite(n) ? n : null;
     }
 
+    if ("eigen_risico_pct" in body) {
+      if (body.eigen_risico_pct == null || body.eigen_risico_pct === "") {
+        patch.eigen_risico_pct = null;
+      } else {
+        const pct =
+          typeof body.eigen_risico_pct === "number"
+            ? body.eigen_risico_pct
+            : parseFloat(String(body.eigen_risico_pct).replace(",", "."));
+        if (!Number.isFinite(pct) || pct < 0 || pct > 100) {
+          return NextResponse.json(
+            { error: "Eigen risico moet tussen 0 en 100% liggen." },
+            { status: 400 }
+          );
+        }
+        patch.eigen_risico_pct = Math.round(pct * 100) / 100;
+      }
+    }
+
     if ("terugbrengen_intentie" in body) {
       const intentie = parseTerugbrengenIntentie(body.terugbrengen_intentie);
       if (!intentie) {

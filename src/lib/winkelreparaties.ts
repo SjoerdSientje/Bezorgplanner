@@ -24,9 +24,9 @@ export const WINKEL_WACHT_REDENEN: WinkelWachtReden[] = [
 ];
 
 export const TERUGBRENGEN_INTENTIES: TerugbrengenIntentie[] = [
+  "onbekend",
   "ja",
   "nee",
-  "onbekend",
 ];
 
 export function winkelStatusLabel(status: WinkelStatus | null | undefined): string {
@@ -90,7 +90,7 @@ export async function listOpenWinkelreparaties(
     .eq("source", "reparatie")
     .eq("type", "reparatie_winkel")
     .neq("status", "bezorgd")
-    .order("created_at", { ascending: false });
+    .order("created_at", { ascending: true });
   if (wErr) throw new Error(wErr.message);
 
   const { data: ophaal, error: oErr } = await supabase
@@ -101,14 +101,15 @@ export async function listOpenWinkelreparaties(
     .eq("type", "reparatie_ophalen")
     .eq("status", "opgehaald")
     .is("ophalen_afgehandeld_via", null)
-    .order("opgehaald_at", { ascending: false });
+    .order("opgehaald_at", { ascending: true });
   if (oErr) throw new Error(oErr.message);
 
+  // Oud → nieuw (nieuwste onderaan), zodat monteurs van boven naar beneden werken.
   const merged = [...(winkel ?? []), ...(ophaal ?? [])] as Order[];
   merged.sort((a, b) => {
     const ta = String(a.opgehaald_at ?? a.created_at ?? "");
     const tb = String(b.opgehaald_at ?? b.created_at ?? "");
-    return tb.localeCompare(ta);
+    return ta.localeCompare(tb);
   });
   return merged;
 }

@@ -41,6 +41,11 @@ interface Props {
   onSave?: (value: string) => void;
   /** Multi-field save: producten + line_items_json + bestelling_totaal_prijs (= som regelprijzen) */
   onSaveMulti?: (fields: Record<string, unknown>) => Promise<void>;
+  /** Optioneel: verzekeringsvergoeding + eigen risico % (winkelreparaties). */
+  eigenRisicoPct?: number | null;
+  onSaveInsurance?: (fields: {
+    eigen_risico_pct: number | null;
+  }) => Promise<void>;
 }
 
 type LeveringOption = "Volledig rijklaar" | "In doos";
@@ -265,12 +270,22 @@ function normalizeRowsForEdit(rows: EditRow[]): EditRow[] {
   return next;
 }
 
+function insuranceSplit(totaal: number, pct: number) {
+  const eigen =
+    Math.round(((Math.max(0, totaal) * Math.min(100, Math.max(0, pct))) / 100) * 100) /
+    100;
+  const verzekering = Math.round((Math.max(0, totaal) - eigen) * 100) / 100;
+  return { eigen, verzekering };
+}
+
 export default function ProductenCell({
   value,
   lineItemsJson,
   bestellingTotaalPrijs,
   onSave,
   onSaveMulti,
+  eigenRisicoPct = null,
+  onSaveInsurance,
 }: Props) {
   const [panelOpen, setPanelOpen] = useState(false);
   const [editing, setEditing] = useState(false);
@@ -278,6 +293,15 @@ export default function ProductenCell({
   const [newName, setNewName] = useState("");
   const [newPrice, setNewPrice] = useState("0");
   const [saving, setSaving] = useState(false);
+  const [insuranceSaving, setInsuranceSaving] = useState(false);
+  const [verzekeringOn, setVerzekeringOn] = useState(
+    eigenRisicoPct != null && Number.isFinite(eigenRisicoPct)
+  );
+  const [eigenRisicoStr, setEigenRisicoStr] = useState(
+    eigenRisicoPct != null && Number.isFinite(eigenRisicoPct)
+      ? String(eigenRisicoPct)
+      : ""
+  );
   const [productRules, setProductRules] = useState<ProductDefaultItemsRulesV2>(DEFAULT_PRODUCT_RULES_V2);
   const ref = useRef<HTMLDivElement>(null);
 
@@ -289,6 +313,11 @@ export default function ProductenCell({
   // Sync van props bij externe update (bijv. initieel laden of verversen)
   useEffect(() => { setLocalValue(value); }, [value]);
   useEffect(() => { setLocalLineItemsJson(lineItemsJson); }, [lineItemsJson]);
+  useEffect(() => {
+    const on = eigenRisicoPct != null && Number.isFinite(eigenRisicoPct);
+    setVerzekeringOn(on);
+    setEigenRisicoStr(on ? String(eigenRisicoPct) : "");
+  }, [eigenRisicoPct]);
 
   // Sluit paneel als buiten geklikt
   useEffect(() => {
@@ -446,6 +475,24 @@ export default function ProductenCell({
 
   const rowSum = sumRowPrices(rows);
 
+  async function persistInsurance(nextOn: boolean, nextPctStr: string) {
+    if (!onSaveInsurance) return;
+    setInsuranceSaving(true);
+    try {
+      if (!nextOn) {
+        await onSaveInsurance({ eigen_risico_pct: null });
+        return;
+      }
+      const pct = parseFloat(nextPctStr.replace(",", "."));
+      if (!Number.isFinite(pct) || pct < 0 || pct > 100) {
+        throw new Error("Eigen risico moet tussen 0 en 100% liggen.");
+      }
+      await onSaveInsurance({ eigen_risico_pct: Math.round(pct * 100) / 100 });
+    } finally {
+      setInsuranceSaving(false);
+    }
+  }
+
   const saveEdits = useCallback(async () => {
     setSaving(true);
     try {
@@ -512,6 +559,22 @@ export default function ProductenCell({
   const displayText = localValue || "—";
   /** Onderaan de popup: altijd de som van de regelprijzen (zelfde als bij opslaan in bestelling_totaal_prijs). */
   const displaySum = sumLineItemPrices(displayItems);
+  const insuranceBaseTotal = editing
+    ? rowSum
+    : displaySum > 0
+      ? displaySum
+      : typeof bestellingTotaalPrijs === "number" && Number.isFinite(bestellingTotaalPrijs)
+        ? bestellingTotaalPrijs
+        : 0;
+  const insurancePctParsed = parseFloat(eigenRisicoStr.replace(",", "."));
+  const showInsuranceSplit =
+    Boolean(onSaveInsurance) &&
+    verzekeringOn &&
+    Number.isFinite(insurancePctParsed) &&
+    insuranceBaseTotal > 0;
+  const split = showInsuranceSplit
+    ? insuranceSplit(insuranceBaseTotal, insurancePctParsed)
+    : null;
 
   return (
     <div ref={ref} className="relative">
@@ -712,6 +775,63 @@ export default function ProductenCell({
                     <span className="font-semibold text-stone-700">€ {displaySum.toFixed(2)}</span>
                   </div>
                 )}
+              </div>
+            )}
+
+            {onSaveInsurance && (
+              <div className="mt-3 space-y-2 rounded-lg border border-stone-200 bg-stone-50 px-3 py-2.5">
+                <label className="flex items-center gap-2 text-xs text-stone-700">
+                  <input
+                    type="checkbox"
+                    className="accent-koopje-orange"
+                    checked={verzekeringOn}
+                    disabled={insuranceSaving}
+                    onChange={(e) => {
+                      const on = e.target.checked;
+                      setVerzekeringOn(on);
+                      if (!on) {
+                        setEigenRisicoStr("");
+                        void persistInsurance(false, "");
+                      }
+                    }}
+                  />
+                  Vergoeding via verzekering
+                </label>
+                {verzekeringOn && (
+                  <label className="block text-xs text-stone-600">
+                    Eigen risico (%)
+                    <input
+                      type="text"
+                      inputMode="decimal"
+                      value={eigenRisicoStr}
+                      disabled={insuranceSaving}
+                      onChange={(e) => setEigenRisicoStr(e.target.value)}
+                      onBlur={() => void persistInsurance(true, eigenRisicoStr)}
+                      placeholder="bijv. 10"
+                      className="mt-1 w-full rounded-lg border border-stone-200 bg-white px-2 py-1.5 text-sm outline-none focus:border-koopje-orange"
+                    />
+                  </label>
+                )}
+                {split && (
+                  <div className="space-y-1 rounded-lg border border-orange-200 bg-orange-50 px-2.5 py-2 text-xs text-stone-700">
+                    <p className="font-medium text-stone-800">Factuurverdeling</p>
+                    <p>
+                      Klant (eigen risico):{" "}
+                      <span className="font-semibold tabular-nums">
+                        €{split.eigen.toFixed(2)}
+                      </span>
+                    </p>
+                    <p>
+                      Verzekering:{" "}
+                      <span className="font-semibold tabular-nums">
+                        €{split.verzekering.toFixed(2)}
+                      </span>
+                    </p>
+                  </div>
+                )}
+                {insuranceSaving ? (
+                  <p className="text-[10px] text-stone-400">Opslaan…</p>
+                ) : null}
               </div>
             )}
           </div>

@@ -987,30 +987,34 @@ export default function ReparatieAanmakenForm({
               </div>
             )}
 
-            <label className="block text-sm">
-              Bezorgtijd voorkeur
-              <input
-                className="mt-1 w-full rounded-xl border border-koopje-black/20 px-3 py-2.5"
-                value={bezorgtijd}
-                onChange={(e) => setBezorgtijd(e.target.value)}
-                placeholder="bijv. na 14:00 of x"
-              />
-              <span className="mt-1 block text-xs text-koopje-black/50">
-                Vul &apos;x&apos; in als de klant geen voorkeur heeft
-              </span>
-            </label>
-            <label className="block text-sm">
-              Datum voorkeur
-              <input
-                className="mt-1 w-full rounded-xl border border-koopje-black/20 px-3 py-2.5"
-                value={datumVoorkeur}
-                onChange={(e) => setDatumVoorkeur(e.target.value)}
-                placeholder="bijv. 14 april of x"
-              />
-              <span className="mt-1 block text-xs text-koopje-black/50">
-                Vul &apos;x&apos; in voor vandaag
-              </span>
-            </label>
+            {soort !== "reparatie_winkel" && (
+              <>
+                <label className="block text-sm">
+                  Bezorgtijd voorkeur
+                  <input
+                    className="mt-1 w-full rounded-xl border border-koopje-black/20 px-3 py-2.5"
+                    value={bezorgtijd}
+                    onChange={(e) => setBezorgtijd(e.target.value)}
+                    placeholder="bijv. na 14:00 of x"
+                  />
+                  <span className="mt-1 block text-xs text-koopje-black/50">
+                    Vul &apos;x&apos; in als de klant geen voorkeur heeft
+                  </span>
+                </label>
+                <label className="block text-sm">
+                  Datum voorkeur
+                  <input
+                    className="mt-1 w-full rounded-xl border border-koopje-black/20 px-3 py-2.5"
+                    value={datumVoorkeur}
+                    onChange={(e) => setDatumVoorkeur(e.target.value)}
+                    placeholder="bijv. 14 april of x"
+                  />
+                  <span className="mt-1 block text-xs text-koopje-black/50">
+                    Vul &apos;x&apos; in voor vandaag
+                  </span>
+                </label>
+              </>
+            )}
             <OrderMedewerkerPicker
               value={aangemaaktDoor}
               onChange={setAangemaaktDoor}

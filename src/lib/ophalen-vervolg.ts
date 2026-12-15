@@ -515,6 +515,11 @@ export async function completeWinkelafhaalFromOphalen(
   const src = await assertOphaalWachtkamerOrder(supabase, ownerEmail, ophaalId);
   requireMeegenomenTeruggegeven(src, body);
 
+  const betaalwijze = String(body.betaalwijze ?? "factuur") as ReparatieBetaalwijze;
+  if (betaalwijze !== "contant" && betaalwijze !== "factuur") {
+    throw new Error("Kies contant of factuur.");
+  }
+
   const model = String(body.model ?? src.model ?? "").trim();
   if (!model) throw new Error("Model fiets ontbreekt.");
 
@@ -562,10 +567,12 @@ export async function completeWinkelafhaalFromOphalen(
     timeZone: "Europe/Amsterdam",
   });
 
+  const contant = betaalwijze === "contant";
   let estimateId: string | null = null;
   let estimateNumber: string | null = null;
   const allowMoneybird = mayCreateMoneybirdInvoicesForOwner(ownerEmail);
-  if (allowMoneybird) {
+  // Contant: wel producten/voorraad, geen Moneybird-offerte of factuur.
+  if (allowMoneybird && !contant) {
     const naam = String(src.naam ?? "").trim() || "Klant";
     const email = String(src.email ?? "").trim().toLowerCase();
     const telefoon = String(src.telefoon_nummer ?? "").trim();
@@ -598,7 +605,7 @@ export async function completeWinkelafhaalFromOphalen(
     }
   }
 
-  const eigenRisicoPct = parseEigenRisicoPct(body);
+  const eigenRisicoPct = contant ? null : parseEigenRisicoPct(body);
 
   const { data: updated, error } = await supabase
     .from("orders")
@@ -610,14 +617,15 @@ export async function completeWinkelafhaalFromOphalen(
       producten,
       line_items_json: buildReparatieLineItemsJson(lineItems),
       bestelling_totaal_prijs: Math.round(totaal * 100) / 100,
-      te_betalen: Math.round(totaal * 100) / 100,
+      te_betalen: contant ? 0 : Math.round(totaal * 100) / 100,
+      betaald: contant ? true : false,
       voorrij_bedrag: voorrijBedrag > 0 ? voorrijBedrag : null,
       reparatie_regels_json: stripVoorrijFromRegels(expanded),
       achtergrondverhaal: achtergrond,
       ophalen_afgehandeld_via: "winkelafhaal",
       moneybird_estimate_id: estimateId,
       moneybird_estimate_number: estimateNumber,
-      reparatie_betaalwijze: "factuur",
+      reparatie_betaalwijze: betaalwijze,
       winkel_status: "klaar",
       eigen_risico_pct: eigenRisicoPct,
     })
@@ -626,6 +634,20 @@ export async function completeWinkelafhaalFromOphalen(
     .select("*")
     .single();
   if (error) throw new Error(error.message);
+
+  if (contant) {
+    try {
+      await deductInventoryForReparatieOrder(
+        supabase,
+        ownerEmail,
+        src.id,
+        String(src.order_nummer ?? src.id),
+        reparatieLineItemsForInventoryDeduction(lineItems)
+      );
+    } catch (invErr) {
+      console.error("[ophalen-vervolg] inventory deduct winkelafhaal contant:", invErr);
+    }
+  }
 
   return {
     order: updated,
