@@ -426,7 +426,7 @@ export async function POST(request: NextRequest) {
       });
     }
 
-    const order = JSON.parse(raw) as ShopifyOrder;
+    let order = JSON.parse(raw) as ShopifyOrder;
     const supabase = createClient(supabaseUrl, supabaseServiceKey);
     const shopifyOrderId = String(order.id ?? "").trim();
     const isCreate = topic === "orders/create";
@@ -434,6 +434,22 @@ export async function POST(request: NextRequest) {
       topic === "orders/updated" || topic === "orders/edited";
     const isDelete = topic === "orders/deleted" || topic === "orders/delete";
     const isCancelledTopic = topic === "orders/cancelled";
+
+    // Late Shopify retries van orders/create houden vaak de oude payload zonder
+    // cancelled_at. Live status ophalen voorkomt dat een geannuleerde order
+    // alsnog in ritjes/voorraad belandt (of opnieuw wordt gezet na cancel).
+    if ((isCreate || isUpdate) && shopifyOrderId) {
+      const live = await fetchShopifyOrderById(shopifyOrderId);
+      if (live) {
+        order = live;
+      } else if (isCreate) {
+        console.warn(
+          "[webhooks/shopify] live order fetch mislukt bij create — payload blijft leidend",
+          shopifyOrderId
+        );
+      }
+    }
+
     const financial = String(order.financial_status ?? "").toLowerCase();
     // Volledige terugbetaling / void zonder aparte cancel: zelfde cleanup als annuleren.
     const isFullyRefunded =
@@ -464,6 +480,7 @@ export async function POST(request: NextRequest) {
               ? "refunded"
               : "cancelled",
           shopifyOrderId,
+          refreshed: isCreate || isUpdate,
         },
         { status: 200 }
       );
