@@ -911,7 +911,38 @@ export default function ReparatieAanmakenForm({
               }
             />
 
-            {showVoorrij && voorrijLoading ? (
+            {showVoorrij && !needsProducts ? (
+              <div className="rounded-xl border border-koopje-black/10 bg-stone-50 px-3 py-2.5 text-sm text-koopje-black/70">
+                {voorrijLoading ? (
+                  "Voorrijkosten berekenen…"
+                ) : voorrijWeergave ? (
+                  <div className="flex flex-wrap items-end gap-3">
+                    <p className="min-w-0 flex-1 text-koopje-black/60">
+                      {voorrijWeergave.km != null
+                        ? `Afstand ≈ ${voorrijWeergave.km} km`
+                        : "Afstand onbekend"}
+                      {voorrijManual ? " · handmatig aangepast" : ""}
+                    </p>
+                    <label className="flex items-center gap-1.5 text-koopje-black">
+                      <span className="whitespace-nowrap">Voorrijkosten €</span>
+                      <input
+                        type="text"
+                        inputMode="decimal"
+                        value={voorrijBedragStr}
+                        onChange={(e) => {
+                          setVoorrijManual(true);
+                          setVoorrijBedragStr(e.target.value);
+                        }}
+                        className="w-24 rounded-lg border border-koopje-black/20 bg-white px-2 py-1.5 text-sm font-medium"
+                        aria-label="Voorrijkosten"
+                      />
+                    </label>
+                  </div>
+                ) : (
+                  "Vul een adres in voor automatische voorrijkosten."
+                )}
+              </div>
+            ) : showVoorrij && voorrijLoading ? (
               <p className="text-sm text-koopje-black/50">Voorrijkosten berekenen…</p>
             ) : showVoorrij && voorrijWeergave?.km != null ? (
               <p className="text-sm text-koopje-black/60">
