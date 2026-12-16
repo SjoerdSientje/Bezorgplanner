@@ -126,9 +126,18 @@ export async function listAfgerondeReparaties(
     .eq("source", "reparatie")
     .eq("status", "bezorgd")
     .order("afgerond_at", { ascending: false, nullsFirst: false })
-    .limit(limit);
+    .limit(Math.max(limit * 2, 400));
   if (error) throw new Error(error.message);
-  return (data ?? []) as Order[];
+  // Winkelafhaal met open conceptofferte hoort bij "Recente winkelafhaal",
+  // niet bij afgeronde reparaties — pas na Factureer & verstuur.
+  const filtered = ((data ?? []) as Order[]).filter((o) => {
+    const via = String(o.ophalen_afgehandeld_via ?? "");
+    const hasEstimate = Boolean(String(o.moneybird_estimate_id ?? "").trim());
+    const hasInvoice = Boolean(String(o.moneybird_invoice_id ?? "").trim());
+    if (via === "winkelafhaal" && hasEstimate && !hasInvoice) return false;
+    return true;
+  });
+  return filtered.slice(0, limit);
 }
 
 export function parseWinkelStatus(raw: unknown): WinkelStatus | null {

@@ -30,6 +30,7 @@ import {
   arbeidUrenFromPrijsIncl,
   buildReparatieProductenKolom,
   normalizeStandaardOnderdelen,
+  parseStoredReparatieRegels,
   reparatieProductenKolomHead,
   standaardReparatieTotaalIncl,
   type ReparatieBetaalwijze,
@@ -63,6 +64,7 @@ type WinkelOrder = {
   model: string | null;
   producten: string | null;
   line_items_json?: unknown;
+  reparatie_regels_json?: unknown;
   bestelling_totaal_prijs: number | string | null;
   achtergrondverhaal?: string | null;
   opmerkingen_klant?: string | null;
@@ -119,6 +121,37 @@ function insuranceSplitAmounts(totaal: number, pct: number) {
 
 function mkKey() {
   return `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+}
+
+/** Zet opgeslagen aanmaak-regels om naar bewerkbare Vervolg-drafts. */
+function storedToDraft(raw: unknown): DraftRegel[] {
+  return parseStoredReparatieRegels(raw).map((r) => {
+    const onderdelenRaw =
+      Array.isArray(r.onderdelen) && r.onderdelen.length > 0
+        ? r.onderdelen
+        : [
+            {
+              naam: String(r.onderdeel_naam ?? r.naam ?? ""),
+              prijs_incl: Number(r.onderdeel_prijs_incl ?? 0) || 0,
+              shopify_product_id: r.shopify_product_id ?? null,
+              shopify_variant_id: r.shopify_variant_id ?? null,
+            },
+          ];
+    return {
+      key: mkKey(),
+      mode: (r.kind === "standaard" ? "standaard" : "custom") as RegelMode,
+      standaard_id: r.standaard_id ?? undefined,
+      naam: r.naam,
+      onderdelen: onderdelenRaw.map((o) => ({
+        key: mkKey(),
+        naam: String(o.naam ?? ""),
+        prijs_incl: String(o.prijs_incl ?? 0),
+        shopify_product_id: o.shopify_product_id ?? null,
+        shopify_variant_id: o.shopify_variant_id ?? null,
+      })),
+      arbeid_uren: String(r.arbeid_uren ?? 0),
+    };
+  });
 }
 
 function patchRegel(
@@ -589,7 +622,9 @@ function VervolgModal({
   const [step, setStep] = useState<VervolgStep>("keuze");
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [regels, setRegels] = useState<DraftRegel[]>([]);
+  const [regels, setRegels] = useState<DraftRegel[]>(() =>
+    storedToDraft(order.reparatie_regels_json)
+  );
   const [productenKolomTekst, setProductenKolomTekst] = useState("");
   const [achtergrondverhaal, setAchtergrondverhaal] = useState(
     String(order.achtergrondverhaal ?? "")
@@ -974,7 +1009,7 @@ function VervolgModal({
       onDone(
         betaalwijze === "contant"
           ? "Winkelafhaal contant afgerond (geen factuur; voorraad afgeschreven)."
-          : `Winkelafhaal afgerond; conceptofferte aangemaakt (niet verzonden).${nr}`
+          : `Conceptofferte aangemaakt${nr} Order staat bij Recente winkelafhaal — daar kun je later Factureer & verstuur gebruiken.`
       );
     } catch (e) {
       setError(e instanceof Error ? e.message : "Afronden mislukt");
@@ -1672,7 +1707,15 @@ function WinkelreparatiesPage() {
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data.error || "Factureren mislukt");
-      setSuccessMsg("Factuur aangemaakt en verzonden.");
+      const nr = String(data.invoiceNumber ?? "").trim();
+      setSuccessMsg(
+        nr
+          ? `Factuur verzonden. Factuurnummer voor de pin: ${nr}`
+          : "Factuur aangemaakt en verzonden."
+      );
+      if (nr) {
+        window.alert(`Factuurnummer voor de pin:\n\n${nr}`);
+      }
       await load();
     } catch (e) {
       setError(e instanceof Error ? e.message : "Factureren mislukt");

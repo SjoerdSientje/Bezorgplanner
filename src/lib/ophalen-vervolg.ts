@@ -30,6 +30,8 @@ import {
   createReparatieEstimate,
   moneybirdEstimateDisplayNumber,
   deleteReparatieEstimate,
+  deleteReparatieSalesInvoice,
+  fetchSalesInvoiceById,
   findSalesInvoiceByInvoiceNumberOrId,
   sendReparatieSalesInvoice,
   sendSalesInvoiceManually,
@@ -571,6 +573,23 @@ export async function completeWinkelafhaalFromOphalen(
   let estimateId: string | null = null;
   let estimateNumber: string | null = null;
   const allowMoneybird = mayCreateMoneybirdInvoicesForOwner(ownerEmail);
+
+  // Eventuele conceptfactuur van het aanmaken wissen — winkelafhaal hangt
+  // aan de conceptofferte tot "Factureer & verstuur".
+  if (allowMoneybird && src.moneybird_invoice_id) {
+    try {
+      await deleteReparatieSalesInvoice({
+        orderId: src.id,
+        invoiceId: String(src.moneybird_invoice_id),
+      });
+    } catch (err) {
+      console.warn(
+        "[ophalen-vervolg] conceptfactuur wissen bij winkelafhaal:",
+        err
+      );
+    }
+  }
+
   // Contant: wel producten/voorraad, geen Moneybird-offerte of factuur.
   if (allowMoneybird && !contant) {
     const naam = String(src.naam ?? "").trim() || "Klant";
@@ -622,9 +641,12 @@ export async function completeWinkelafhaalFromOphalen(
       voorrij_bedrag: voorrijBedrag > 0 ? voorrijBedrag : null,
       reparatie_regels_json: stripVoorrijFromRegels(expanded),
       achtergrondverhaal: achtergrond,
-      ophalen_afgehandeld_via: "winkelafhaal",
+      ophalen_afgehandeld_via: contant ? "contant" : "winkelafhaal",
       moneybird_estimate_id: estimateId,
       moneybird_estimate_number: estimateNumber,
+      // Pas na Factureer & verstuur zetten — anders verdwijnt de order uit
+      // "Recente winkelafhaal" door een oude conceptfactuur van het aanmaken.
+      moneybird_invoice_id: null,
       reparatie_betaalwijze: betaalwijze,
       winkel_status: "klaar",
       eigen_risico_pct: eigenRisicoPct,
@@ -745,7 +767,7 @@ function parseStoredLineItems(raw: unknown): ShopifyLineItem[] {
   }
 }
 
-/** Winkelafhaal ≤7 dagen geleden, nog zonder factuur (conceptofferte open). */
+/** Winkelafhaal ≤7 dagen geleden, conceptofferte nog open (nog niet gefactureerd). */
 export async function listRecenteWinkelafhaal(
   supabase: SupabaseClient,
   ownerEmail: string
@@ -764,6 +786,7 @@ export async function listRecenteWinkelafhaal(
     .in("type", ["reparatie_ophalen", "reparatie_winkel"])
     .eq("status", "bezorgd")
     .eq("ophalen_afgehandeld_via", "winkelafhaal")
+    .not("moneybird_estimate_id", "is", null)
     .is("moneybird_invoice_id", null)
     .gte("afgerond_at", sinceIso)
     .order("afgerond_at", { ascending: false, nullsFirst: false });
@@ -798,8 +821,31 @@ async function assertRecentWinkelafhaalOrder(
   if (String(data.ophalen_afgehandeld_via ?? "") !== "winkelafhaal") {
     throw new Error("Geen recente winkelafhaal-order.");
   }
+  if (!String(data.moneybird_estimate_id ?? "").trim()) {
+    throw new Error("Geen open conceptofferte voor deze winkelafhaal.");
+  }
   if (data.moneybird_invoice_id) {
-    throw new Error("Deze order is al gefactureerd.");
+    // Conceptfactuur van het aanmaken: wissen. Echt verzonden factuur: stoppen.
+    const invId = String(data.moneybird_invoice_id);
+    const full = await fetchSalesInvoiceById(invId);
+    const state = String(full?.state ?? "").toLowerCase();
+    if (full && state && state !== "draft") {
+      throw new Error("Deze order is al gefactureerd.");
+    }
+    try {
+      await deleteReparatieSalesInvoice({
+        orderId: String(data.id),
+        invoiceId: invId,
+      });
+    } catch (err) {
+      console.warn("[ophalen-vervolg] oude conceptfactuur wissen:", err);
+    }
+    await supabase
+      .from("orders")
+      .update({ moneybird_invoice_id: null })
+      .eq("id", data.id)
+      .eq("owner_email", ownerEmail);
+    data.moneybird_invoice_id = null;
   }
   const afgerond = data.afgerond_at ? new Date(String(data.afgerond_at)) : null;
   if (!afgerond || Number.isNaN(afgerond.getTime())) {
@@ -951,7 +997,17 @@ export async function factureerWinkelafhaalEstimate(
     console.warn("[ophalen-vervolg] factuur-pdf koppelen:", err);
   }
 
-  return { order: updated, invoiceId: inv.id, sent };
+  // Na verzenden heeft Moneybird pas een zichtbaar factuurnummer (invoice_id).
+  const afterSend = (await fetchSalesInvoiceById(inv.id)) ?? inv;
+  const invoiceNumber =
+    String(afterSend.invoice_id ?? inv.invoice_id ?? "").trim() || null;
+
+  return {
+    order: updated,
+    invoiceId: inv.id,
+    invoiceNumber,
+    sent,
+  };
 }
 
 /**

@@ -576,7 +576,17 @@ export default function ReparatieAanmakenForm({
 
   async function submit() {
     setError(null);
-    if (!naam.trim() || !volledigAdres) {
+    const isWinkel = soort === "reparatie_winkel";
+    if (!naam.trim()) {
+      setError("Naam is verplicht.");
+      return;
+    }
+    if (isWinkel) {
+      if (!telefoon.trim()) {
+        setError("Telefoonnummer is verplicht.");
+        return;
+      }
+    } else if (!volledigAdres) {
       setError("Naam en adres zijn verplicht.");
       return;
     }
@@ -584,7 +594,7 @@ export default function ReparatieAanmakenForm({
       setError("Kies wie deze order aanmaakt.");
       return;
     }
-    if (!modelFiets.trim()) {
+    if (!isWinkel && !modelFiets.trim()) {
       setError("Vul het model van de fiets in.");
       return;
     }
@@ -721,7 +731,7 @@ export default function ReparatieAanmakenForm({
           opmerking,
           achtergrondverhaal,
           aangemaakt_door: aangemaaktDoor,
-          model: modelFiets.trim(),
+          model: modelFiets.trim() || (isWinkel ? "Onbekend" : ""),
           regels: payloadRegels,
           voorrij_bedrag: showVoorrij ? voorrijTotaalParsed ?? 0 : 0,
         }),
@@ -837,6 +847,12 @@ export default function ReparatieAanmakenForm({
 
             <label className="block text-sm">
               E-mail
+              {soort === "reparatie_winkel" ? (
+                <span className="font-normal text-koopje-black/45">
+                  {" "}
+                  (optioneel)
+                </span>
+              ) : null}
               <MoneybirdContactEmailAutocomplete
                 field="email"
                 value={email}
@@ -891,7 +907,7 @@ export default function ReparatieAanmakenForm({
               />
             </label>
             <label className="block text-sm">
-              Telefoon
+              Telefoon{soort === "reparatie_winkel" ? " *" : ""}
               <input
                 className="mt-1 w-full rounded-xl border border-koopje-black/20 px-3 py-2.5"
                 value={telefoon}
@@ -899,17 +915,28 @@ export default function ReparatieAanmakenForm({
               />
             </label>
 
-            <AdresAutocomplete
-              velden={adres}
-              onChange={(v) =>
-                setAdres({
-                  straatnaam: v.straatnaam,
-                  huisnummer: v.huisnummer,
-                  postcode: v.postcode,
-                  woonplaats: v.woonplaats,
-                })
-              }
-            />
+            <div className="space-y-1">
+              {soort === "reparatie_winkel" ? (
+                <p className="text-sm text-koopje-black">
+                  Adres
+                  <span className="font-normal text-koopje-black/45">
+                    {" "}
+                    (optioneel)
+                  </span>
+                </p>
+              ) : null}
+              <AdresAutocomplete
+                velden={adres}
+                onChange={(v) =>
+                  setAdres({
+                    straatnaam: v.straatnaam,
+                    huisnummer: v.huisnummer,
+                    postcode: v.postcode,
+                    woonplaats: v.woonplaats,
+                  })
+                }
+              />
+            </div>
 
             {showVoorrij && !needsProducts ? (
               <div className="rounded-xl border border-koopje-black/10 bg-stone-50 px-3 py-2.5 text-sm text-koopje-black/70">
@@ -1053,12 +1080,19 @@ export default function ReparatieAanmakenForm({
 
             <label className="block text-sm">
               Model fiets
+              {soort === "reparatie_winkel" ? (
+                <span className="font-normal text-koopje-black/45">
+                  {" "}
+                  (optioneel)
+                </span>
+              ) : (
+                " *"
+              )}
               <input
                 className="mt-1 w-full rounded-xl border border-koopje-black/20 px-3 py-2.5"
                 value={modelFiets}
                 onChange={(e) => setModelFiets(e.target.value)}
                 placeholder="bijv. V20 Pro"
-                required
               />
               <span className="mt-1 block text-xs text-koopje-black/50">
                 Komt in de productenkolom als:{" "}

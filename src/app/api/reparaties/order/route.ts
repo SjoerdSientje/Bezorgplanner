@@ -254,6 +254,7 @@ export async function POST(request: NextRequest) {
     const naam = String(body.naam ?? "").trim();
     const email = String(body.email ?? "").trim().toLowerCase();
     const telefoon = String(body.telefoonnummer ?? "").trim();
+    const isWinkelCreate = soort === "reparatie_winkel";
     const enriched = await enrichAdresFields({
       straatnaam: String(body.straatnaam ?? ""),
       huisnummer: String(body.huisnummer ?? ""),
@@ -266,7 +267,17 @@ export async function POST(request: NextRequest) {
     const woonplaats = enriched.woonplaats;
     const volledigAdres = enriched.volledigAdres;
 
-    if (!naam || !volledigAdres) {
+    if (!naam) {
+      return NextResponse.json({ error: "Naam is verplicht." }, { status: 400 });
+    }
+    if (isWinkelCreate) {
+      if (!telefoon) {
+        return NextResponse.json(
+          { error: "Telefoonnummer is verplicht." },
+          { status: 400 }
+        );
+      }
+    } else if (!volledigAdres) {
       return NextResponse.json(
         { error: "Naam en adres zijn verplicht." },
         { status: 400 }
@@ -281,12 +292,16 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    const modelnaam = String(body.model ?? body.modelnaam ?? "").trim();
+    let modelnaam = String(body.model ?? body.modelnaam ?? "").trim();
     if (!modelnaam) {
-      return NextResponse.json(
-        { error: "Vul het model van de fiets in." },
-        { status: 400 }
-      );
+      if (isWinkelCreate) {
+        modelnaam = "Onbekend";
+      } else {
+        return NextResponse.json(
+          { error: "Vul het model van de fiets in." },
+          { status: 400 }
+        );
+      }
     }
 
     const fietsOokOpgehaald =
@@ -398,7 +413,9 @@ export async function POST(request: NextRequest) {
     const lineItemsJson = buildReparatieLineItemsJson(lineItems);
 
     const e164 = parsePhoneE164(telefoon);
-    const mapsUrl = `https://maps.google.com/maps?q=${encodeURIComponent(volledigAdres)}`;
+    const mapsUrl = volledigAdres
+      ? `https://maps.google.com/maps?q=${encodeURIComponent(volledigAdres)}`
+      : null;
     const belLink = e164 ? `https://call.ctrlq.org/${e164}` : null;
 
     const nu = new Date(
@@ -439,7 +456,7 @@ export async function POST(request: NextRequest) {
       email: email || null,
       telefoon_nummer: telefoon || null,
       telefoon_e164: e164 || null,
-      volledig_adres: volledigAdres,
+      volledig_adres: volledigAdres || null,
       adres_url: mapsUrl,
       bel_link: belLink,
       bezorgtijd_voorkeur: isWinkel ? null : bezorgtijdVoorkeur,
@@ -515,9 +532,12 @@ export async function POST(request: NextRequest) {
       }
     }
 
+    // Winkelreparatie: geen Moneybird-factuur bij aanmaken — pas bij Vervolg
+    // (conceptofferte bij winkelafhaal, of factuur bij terugbrengen).
     if (
       allowMoneybird &&
       soort !== "reparatie_ophalen" &&
+      soort !== "reparatie_winkel" &&
       betaalwijze === "factuur" &&
       !productenNogNietBekend
     ) {
