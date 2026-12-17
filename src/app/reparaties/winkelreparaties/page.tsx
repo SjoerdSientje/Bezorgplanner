@@ -15,10 +15,29 @@ import AdresAutocomplete from "@/components/AdresAutocomplete";
 import Header from "@/components/Header";
 import OrderMedewerkerPicker from "@/components/OrderMedewerkerPicker";
 import ProductAutocomplete from "@/components/ProductAutocomplete";
-import ProductenCell from "@/components/ProductenCell";
 import ReparatieAanmakenForm from "@/components/ReparatieAanmakenForm";
+import GarantieFields, {
+  GarantieStatusOnly,
+} from "@/components/GarantieFields";
+import VerzekeringFields, {
+  VerzekeringSplitPreview,
+  emptyVerzekering,
+  verzekeringFromOrder,
+  verzekeringToPatch,
+  type VerzekeringValues,
+} from "@/components/VerzekeringFields";
+import WinkelReparatieFactuurModal from "@/components/WinkelReparatieFactuurModal";
 import { splitVolledigAdres, type AdresVelden } from "@/lib/adres-fields";
 import { formatKlantOrderPrijs } from "@/lib/klant-orderhistorie-shared";
+import {
+  applyDraftOnderdeelGarantie,
+  garantieGegevensLabel,
+  orderHasGarantieClaim,
+  orderHasVerzekeringClaim,
+  parseGarantieStatus,
+  type GarantieStatus,
+} from "@/lib/reparatie-garantie";
+import { matchesSearchQuery } from "@/lib/search-match";
 import {
   ophaalMeegenomenEntryLabel,
   parseOphalenMeegenomenJson,
@@ -71,7 +90,11 @@ type WinkelOrder = {
   winkel_status?: WinkelStatus | null;
   winkel_wacht_reden?: WinkelWachtReden | null;
   terugbrengen_intentie?: TerugbrengenIntentie | null;
+  vergoeding_via_verzekering?: boolean | null;
+  via_ons_verzekerd?: boolean | null;
   eigen_risico_pct?: number | string | null;
+  eigen_risico_bedrag?: number | string | null;
+  klant_heeft_garantie?: string | null;
   ophalen_meegenomen_json?: unknown;
   voorrij_bedrag?: number | string | null;
   aangemaakt_door?: string | null;
@@ -97,6 +120,7 @@ type DraftOnderdeel = {
   key: string;
   naam: string;
   prijs_incl: string;
+  prijs_orig?: string;
   shopify_product_id?: number | null;
   shopify_variant_id?: number | null;
 };
@@ -108,18 +132,10 @@ type DraftRegel = {
   naam: string;
   onderdelen: DraftOnderdeel[];
   arbeid_uren: string;
+  garantie?: boolean;
 };
 
 type VervolgStep = "keuze" | "terugbrengen" | "winkelafhaal";
-
-function insuranceSplitAmounts(totaal: number, pct: number) {
-  const eigen =
-    Math.round(
-      ((Math.max(0, totaal) * Math.min(100, Math.max(0, pct))) / 100) * 100
-    ) / 100;
-  const verzekering = Math.round((Math.max(0, totaal) - eigen) * 100) / 100;
-  return { eigen, verzekering };
-}
 
 function mkKey() {
   return `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
@@ -128,6 +144,7 @@ function mkKey() {
 /** Zet opgeslagen aanmaak-regels om naar bewerkbare Vervolg-drafts. */
 function storedToDraft(raw: unknown): DraftRegel[] {
   return parseStoredReparatieRegels(raw).map((r) => {
+    const onderGarantie = Boolean(r.onder_garantie);
     const onderdelenRaw =
       Array.isArray(r.onderdelen) && r.onderdelen.length > 0
         ? r.onderdelen
@@ -135,6 +152,7 @@ function storedToDraft(raw: unknown): DraftRegel[] {
             {
               naam: String(r.onderdeel_naam ?? r.naam ?? ""),
               prijs_incl: Number(r.onderdeel_prijs_incl ?? 0) || 0,
+              prijs_voor_garantie: null as number | null,
               shopify_product_id: r.shopify_product_id ?? null,
               shopify_variant_id: r.shopify_variant_id ?? null,
             },
@@ -144,13 +162,26 @@ function storedToDraft(raw: unknown): DraftRegel[] {
       mode: (r.kind === "standaard" ? "standaard" : "custom") as RegelMode,
       standaard_id: r.standaard_id ?? undefined,
       naam: r.naam,
-      onderdelen: onderdelenRaw.map((o) => ({
-        key: mkKey(),
-        naam: String(o.naam ?? ""),
-        prijs_incl: String(o.prijs_incl ?? 0),
-        shopify_product_id: o.shopify_product_id ?? null,
-        shopify_variant_id: o.shopify_variant_id ?? null,
-      })),
+      garantie: onderGarantie,
+      onderdelen: onderdelenRaw.map((o) => {
+        const prijs = Number(o.prijs_incl ?? 0) || 0;
+        const voor =
+          o.prijs_voor_garantie != null &&
+          Number.isFinite(Number(o.prijs_voor_garantie))
+            ? Number(o.prijs_voor_garantie)
+            : null;
+        return {
+          key: mkKey(),
+          naam: String(o.naam ?? ""),
+          prijs_incl: String(prijs),
+          prijs_orig:
+            onderGarantie && voor != null && voor > 0
+              ? String(voor)
+              : undefined,
+          shopify_product_id: o.shopify_product_id ?? null,
+          shopify_variant_id: o.shopify_variant_id ?? null,
+        };
+      }),
       arbeid_uren: String(r.arbeid_uren ?? 0),
     };
   });
@@ -171,16 +202,6 @@ function asNumber(value: unknown): number | null {
     return Number.isFinite(n) ? n : null;
   }
   return null;
-}
-
-function lineItemsJsonString(raw: unknown): string | null {
-  if (raw == null || raw === "") return null;
-  if (typeof raw === "string") return raw;
-  try {
-    return JSON.stringify(raw);
-  } catch {
-    return null;
-  }
 }
 
 function meegenomenFromOrder(raw: unknown): OphaalMeegenomenEntry[] {
@@ -510,8 +531,15 @@ function GegevensDialog({
   const [telefoon, setTelefoon] = useState(order.telefoon_nummer ?? "");
   const [adres, setAdres] = useState(order.volledig_adres ?? "");
   const [model, setModel] = useState(order.model ?? "");
+  const [garantieStatus, setGarantieStatus] = useState<GarantieStatus>(() =>
+    parseGarantieStatus(order.klant_heeft_garantie)
+  );
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    setGarantieStatus(parseGarantieStatus(order.klant_heeft_garantie));
+  }, [order.klant_heeft_garantie]);
 
   async function save() {
     setSaving(true);
@@ -523,6 +551,7 @@ function GegevensDialog({
         telefoon_nummer: telefoon.trim() || null,
         volledig_adres: adres.trim() || null,
         model: model.trim() || null,
+        klant_heeft_garantie: garantieStatus,
       });
       onClose();
     } catch (e) {
@@ -596,6 +625,15 @@ function GegevensDialog({
             </p>
           ) : null}
         </div>
+        <div className="rounded-xl border border-koopje-black/10 bg-white p-3">
+          <GarantieStatusOnly
+            status={garantieStatus}
+            onStatusChange={setGarantieStatus}
+          />
+          <p className="mt-2 text-xs text-koopje-black/45">
+            Per-regel garantie en verzekering pas je aan via de productenkolom.
+          </p>
+        </div>
         {error && <p className="text-sm text-red-600">{error}</p>}
         <button
           type="button"
@@ -652,13 +690,14 @@ function VervolgModal({
   const [meegenomenTerug, setMeegenomenTerug] = useState<Record<string, boolean>>(
     {}
   );
-  const initialEigenRisico = asNumber(order.eigen_risico_pct);
-  const [verzekering, setVerzekering] = useState(
-    initialEigenRisico != null
+  const [verzekeringState, setVerzekeringState] = useState<VerzekeringValues>(
+    () => verzekeringFromOrder(order)
   );
-  const [eigenRisicoPct, setEigenRisicoPct] = useState(
-    initialEigenRisico != null ? String(initialEigenRisico) : ""
+  const [garantieStatus, setGarantieStatus] = useState<GarantieStatus>(() =>
+    parseGarantieStatus(order.klant_heeft_garantie)
   );
+  const [arbeidGarantie, setArbeidGarantie] = useState(false);
+  const [arbeidPrijsOrig, setArbeidPrijsOrig] = useState<string | null>(null);
 
   const factuurSoort: ReparatieSoort =
     step === "winkelafhaal" ? "reparatie_ophalen" : "reparatie_terugbrengen";
@@ -699,14 +738,16 @@ function VervolgModal({
   const voorrijTotaal =
     step === "terugbrengen" ? voorrijOphalenNum + voorrijTerugNum : voorrijOphalenNum;
   const totaal = subtotaalRegels + voorrijTotaal;
-  const eigenRisicoPctNum = parseFloat(eigenRisicoPct.replace(",", "."));
-  const verzekeringSplit =
-    verzekering &&
+  const verzekeringPatch = verzekeringToPatch(verzekeringState, totaal);
+  const eigenRisicoPctNum =
+    verzekeringPatch.eigen_risico_pct != null
+      ? verzekeringPatch.eigen_risico_pct
+      : NaN;
+  const showVerzekeringSplit =
+    Boolean(verzekeringPatch.vergoeding_via_verzekering) &&
     betaalwijze === "factuur" &&
     Number.isFinite(eigenRisicoPctNum) &&
-    totaal > 0
-      ? insuranceSplitAmounts(totaal, eigenRisicoPctNum)
-      : null;
+    totaal > 0;
 
   const defaultProductenKolom = useMemo(() => {
     return buildReparatieProductenKolom({
@@ -739,6 +780,98 @@ function VervolgModal({
       );
     });
   }
+
+  function applyRegelGarantie(key: string, on: boolean) {
+    setRegels((prev) =>
+      prev.map((r) => {
+        if (r.key !== key) return r;
+        if (Boolean(r.garantie) === on) return r;
+        return {
+          ...r,
+          garantie: on,
+          onderdelen: r.onderdelen.map((o) =>
+            applyDraftOnderdeelGarantie(o, on)
+          ),
+        };
+      })
+    );
+    if (on) setGarantieStatus("ja");
+  }
+
+  function applyArbeidGarantie(on: boolean) {
+    if (on === arbeidGarantie) return;
+    if (on) {
+      setArbeidPrijsOrig(arbeidBedragStr || "0");
+      setArbeidGarantie(true);
+      setGarantieStatus("ja");
+      setArbeidBedrag("0");
+    } else {
+      const restore = arbeidPrijsOrig ?? "0";
+      setArbeidGarantie(false);
+      setArbeidPrijsOrig(null);
+      setArbeidBedrag(restore);
+    }
+  }
+
+  function applyGarantieAlles() {
+    setGarantieStatus("ja");
+    setRegels((prev) =>
+      prev.map((r) => ({
+        ...r,
+        garantie: true,
+        onderdelen: r.onderdelen.map((o) =>
+          applyDraftOnderdeelGarantie(o, true)
+        ),
+      }))
+    );
+    if (!arbeidGarantie) {
+      setArbeidPrijsOrig(arbeidBedragStr || "0");
+      setArbeidGarantie(true);
+      setArbeidBedrag("0");
+    }
+  }
+
+  function handleGarantieStatusChange(next: GarantieStatus) {
+    setGarantieStatus(next);
+    if (next !== "ja") {
+      setRegels((prev) =>
+        prev.map((r) => ({
+          ...r,
+          garantie: false,
+          onderdelen: r.onderdelen.map((o) =>
+            applyDraftOnderdeelGarantie(o, false)
+          ),
+        }))
+      );
+      if (arbeidGarantie) {
+        const restore = arbeidPrijsOrig ?? "0";
+        setArbeidGarantie(false);
+        setArbeidPrijsOrig(null);
+        setArbeidBedrag(restore);
+      }
+    }
+  }
+
+  const garantieRegelToggles = useMemo(
+    () =>
+      regels
+        .filter((r) => {
+          if (r.mode === "vrij") return Boolean(r.naam.trim());
+          return r.onderdelen.some((o) => o.naam.trim());
+        })
+        .map((r) => ({
+          key: r.key,
+          label:
+            r.mode === "vrij"
+              ? r.naam.trim()
+              : r.onderdelen
+                  .map((o) => o.naam.trim())
+                  .filter(Boolean)
+                  .join(" + ") || r.naam,
+          garantie: Boolean(r.garantie),
+        })),
+    [regels]
+  );
 
   function addStandaardRegel(id: string) {
     const s = standaard.find((i) => i.id === id);
@@ -849,32 +982,51 @@ function VervolgModal({
   }
 
   function buildRegelsPayload() {
-    const arbeidUren = arbeidUrenFromPrijsIncl(arbeidBedragParsed);
+    const arbeidUren = arbeidUrenFromPrijsIncl(
+      arbeidGarantie ? 0 : arbeidBedragParsed
+    );
     return regels.map((r, i) => {
       const uren = i === 0 ? arbeidUren : 0;
+      const onderGarantie = Boolean(r.garantie);
+      const mapOnderdeel = (o: DraftOnderdeel) => {
+        const prijs = parseFloat(o.prijs_incl.replace(",", ".")) || 0;
+        const voor =
+          o.prijs_orig != null
+            ? parseFloat(o.prijs_orig.replace(",", ".")) || 0
+            : null;
+        return {
+          naam: o.naam.trim(),
+          prijs_incl: prijs,
+          prijs_voor_garantie: onderGarantie
+            ? voor != null && voor > 0
+              ? voor
+              : null
+            : null,
+          shopify_product_id: o.shopify_product_id ?? null,
+          shopify_variant_id: o.shopify_variant_id ?? null,
+        };
+      };
       if (r.mode === "vrij") {
         const naam = r.naam.trim();
-        const prijs =
-          parseFloat((r.onderdelen[0]?.prijs_incl ?? "0").replace(",", ".")) || 0;
+        const o0 = r.onderdelen[0];
+        const mapped = o0
+          ? mapOnderdeel({ ...o0, naam })
+          : { naam, prijs_incl: 0, prijs_voor_garantie: null };
         return {
           kind: "custom" as const,
           naam,
           onderdeel_naam: naam,
-          onderdeel_prijs_incl: prijs,
+          onderdeel_prijs_incl: mapped.prijs_incl,
           shopify_product_id: null,
           shopify_variant_id: null,
-          onderdelen: [{ naam, prijs_incl: prijs }],
+          onderdelen: [mapped],
           arbeid_uren: uren,
+          onder_garantie: onderGarantie || null,
         };
       }
       const onderdelen = r.onderdelen
         .filter((o) => o.naam.trim())
-        .map((o) => ({
-          naam: o.naam.trim(),
-          prijs_incl: parseFloat(o.prijs_incl.replace(",", ".")) || 0,
-          shopify_product_id: o.shopify_product_id ?? null,
-          shopify_variant_id: o.shopify_variant_id ?? null,
-        }));
+        .map(mapOnderdeel);
       const onderdeelPrijs = onderdelen.reduce((s, o) => s + o.prijs_incl, 0);
       if (r.mode === "standaard") {
         return {
@@ -884,6 +1036,7 @@ function VervolgModal({
           onderdeel_prijs_incl: onderdeelPrijs,
           onderdelen,
           arbeid_uren: uren,
+          onder_garantie: onderGarantie || null,
         };
       }
       const first = onderdelen[0];
@@ -896,6 +1049,7 @@ function VervolgModal({
         shopify_variant_id: first?.shopify_variant_id ?? null,
         onderdelen,
         arbeid_uren: uren,
+        onder_garantie: onderGarantie || null,
       };
     });
   }
@@ -905,12 +1059,30 @@ function VervolgModal({
   }
 
   function insuranceBody(): Record<string, unknown> {
-    if (!verzekering) return {};
-    const pct = parseFloat(eigenRisicoPct.replace(",", "."));
-    if (!Number.isFinite(pct) || pct < 0 || pct > 100) {
-      throw new Error("Vul een eigen risico tussen 0 en 100% in.");
+    const base: Record<string, unknown> = {
+      klant_heeft_garantie: garantieStatus,
+    };
+    if (!verzekeringPatch.vergoeding_via_verzekering) return base;
+    if (verzekeringState.viaOns == null) {
+      throw new Error("Geef aan of de klant via ons verzekerd is.");
     }
-    return { vergoeding_via_verzekering: true, eigen_risico_pct: pct };
+    if (verzekeringState.eigenRisico == null) {
+      throw new Error("Geef aan of er eigen risico is.");
+    }
+    if (
+      verzekeringState.eigenRisico === true &&
+      (verzekeringPatch.eigen_risico_pct == null ||
+        !Number.isFinite(verzekeringPatch.eigen_risico_pct))
+    ) {
+      throw new Error("Vul het eigen risico in (% of €).");
+    }
+    return {
+      ...base,
+      vergoeding_via_verzekering: true,
+      via_ons_verzekerd: verzekeringPatch.via_ons_verzekerd,
+      eigen_risico_pct: verzekeringPatch.eigen_risico_pct ?? 0,
+      eigen_risico_bedrag: verzekeringPatch.eigen_risico_bedrag ?? 0,
+    };
   }
 
   function validateFactuurForm() {
@@ -1103,8 +1275,7 @@ function VervolgModal({
                 checked={betaalwijze === "contant"}
                 onChange={() => {
                   setBetaalwijze("contant");
-                  setVerzekering(false);
-                  setEigenRisicoPct("");
+                  setVerzekeringState(emptyVerzekering());
                 }}
               />
               Contant (geen factuur, wel voorraad afschrijven)
@@ -1430,6 +1601,14 @@ function VervolgModal({
               </div>
             </div>
 
+            {betaalwijze === "factuur" && showVerzekeringSplit && (
+              <VerzekeringSplitPreview
+                totaal={totaal}
+                pct={eigenRisicoPctNum}
+                viaOns={verzekeringPatch.via_ons_verzekerd}
+              />
+            )}
+
             <div className="space-y-2 rounded-xl border border-koopje-black/10 bg-stone-50/40 p-4">
               <p className="text-xs font-medium uppercase tracking-wide text-koopje-black/45">
                 Productenkolom (standaard)
@@ -1511,54 +1690,34 @@ function VervolgModal({
             </section>
           )}
 
+          <section className="space-y-3 rounded-xl border border-koopje-black/10 bg-stone-50/40 p-4">
+            <h3 className="text-sm font-medium text-koopje-black">Garantie</h3>
+            <GarantieFields
+              status={garantieStatus}
+              onStatusChange={handleGarantieStatusChange}
+              regels={garantieRegelToggles}
+              onToggleRegel={applyRegelGarantie}
+              onToggleAlles={applyGarantieAlles}
+              arbeidGarantie={arbeidGarantie}
+              onToggleArbeid={
+                regels.length > 0 ? applyArbeidGarantie : undefined
+              }
+              compact
+            />
+          </section>
+
           {betaalwijze === "factuur" && (
-            <>
-              <label className="flex items-center gap-2 text-sm text-koopje-black">
-                <input
-                  type="checkbox"
-                  className="accent-koopje-orange"
-                  checked={verzekering}
-                  onChange={(e) => setVerzekering(e.target.checked)}
-                />
+            <section className="space-y-3 rounded-xl border border-koopje-black/10 bg-stone-50/40 p-4">
+              <h3 className="text-sm font-medium text-koopje-black">
                 Vergoeding via verzekering
-              </label>
-              {verzekering && (
-                <label className="block text-sm">
-                  Eigen risico (%)
-                  <input
-                    type="text"
-                    inputMode="decimal"
-                    value={eigenRisicoPct}
-                    onChange={(e) => setEigenRisicoPct(e.target.value)}
-                    placeholder="bijv. 10"
-                    className="mt-1 w-full rounded-xl border border-koopje-black/20 px-3 py-2 text-sm outline-none focus:border-koopje-orange focus:ring-2 focus:ring-koopje-orange/20"
-                  />
-                </label>
-              )}
-              {verzekeringSplit && (
-                <div className="rounded-xl border border-orange-200 bg-orange-50 px-4 py-3 text-sm text-koopje-black">
-                  <p className="font-medium">Factuurverdeling</p>
-                  <p className="mt-1">
-                    Totaal:{" "}
-                    <span className="tabular-nums font-semibold">
-                      €{totaal.toFixed(2)}
-                    </span>
-                  </p>
-                  <p className="mt-1">
-                    Klant (eigen risico {eigenRisicoPctNum}%):{" "}
-                    <span className="tabular-nums font-semibold">
-                      €{verzekeringSplit.eigen.toFixed(2)}
-                    </span>
-                  </p>
-                  <p>
-                    Verzekering:{" "}
-                    <span className="tabular-nums font-semibold">
-                      €{verzekeringSplit.verzekering.toFixed(2)}
-                    </span>
-                  </p>
-                </div>
-              )}
-            </>
+              </h3>
+              <VerzekeringFields
+                value={verzekeringState}
+                onChange={setVerzekeringState}
+                totaal={totaal}
+                compact
+              />
+            </section>
           )}
 
           <div className="flex flex-wrap gap-2">
@@ -1613,7 +1772,36 @@ function WinkelreparatiesPage() {
   const [gegevensOrder, setGegevensOrder] = useState<WinkelOrder | null>(null);
   const [notesOrder, setNotesOrder] = useState<WinkelOrder | null>(null);
   const [vervolgOrder, setVervolgOrder] = useState<WinkelOrder | null>(null);
+  const [productenOrder, setProductenOrder] = useState<WinkelOrder | null>(null);
+  const [productenStartOfferte, setProductenStartOfferte] = useState(false);
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [naamZoek, setNaamZoek] = useState("");
+  const [lijstFilter, setLijstFilter] = useState<
+    "alle" | "garantie" | "verzekering"
+  >("alle");
+
+  const filteredOrders = useMemo(() => {
+    return orders.filter((o) => {
+      if (!matchesSearchQuery(String(o.naam ?? ""), naamZoek)) return false;
+      if (lijstFilter === "garantie") return orderHasGarantieClaim(o);
+      if (lijstFilter === "verzekering") return orderHasVerzekeringClaim(o);
+      return true;
+    });
+  }, [orders, naamZoek, lijstFilter]);
+
+  const filteredRecent = useMemo(
+    () => recent.filter((o) => matchesSearchQuery(String(o.naam ?? ""), naamZoek)),
+    [recent, naamZoek]
+  );
+
+  const garantieCount = useMemo(
+    () => orders.filter((o) => orderHasGarantieClaim(o)).length,
+    [orders]
+  );
+  const verzekeringCount = useMemo(
+    () => orders.filter((o) => orderHasVerzekeringClaim(o)).length,
+    [orders]
+  );
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -1649,6 +1837,9 @@ function WinkelreparatiesPage() {
         setStandaard(Array.isArray(d.items) ? d.items : Array.isArray(d) ? d : [])
       )
       .catch(() => setStandaard([]));
+    void fetch("/api/shopify/product-search?warmup=1", { cache: "no-store" }).catch(
+      () => {}
+    );
   }, [load]);
 
   useEffect(() => {
@@ -1801,19 +1992,67 @@ function WinkelreparatiesPage() {
                 Winkelreparaties
               </h1>
             </div>
-            <button
-              type="button"
-              onClick={() => setCreateOpen(true)}
-              className="rounded-xl bg-koopje-orange px-4 py-2.5 text-sm font-semibold text-white hover:bg-koopje-orange/90"
-            >
-              Reparatie aanmaken
-            </button>
+            <div className="flex flex-col gap-3 sm:flex-row sm:items-center">
+              <div className="relative min-w-[12rem] w-full sm:w-64">
+                <svg
+                  className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-koopje-black/40"
+                  fill="none"
+                  stroke="currentColor"
+                  viewBox="0 0 24 24"
+                  aria-hidden
+                >
+                  <path
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    strokeWidth={2}
+                    d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z"
+                  />
+                </svg>
+                <input
+                  type="search"
+                  value={naamZoek}
+                  onChange={(e) => setNaamZoek(e.target.value)}
+                  placeholder="Zoek op naam…"
+                  className="w-full rounded-xl border border-koopje-black/20 bg-white py-2 pl-9 pr-3 text-sm text-koopje-black placeholder:text-koopje-black/40"
+                />
+              </div>
+              <button
+                type="button"
+                onClick={() => setCreateOpen(true)}
+                className="rounded-xl bg-koopje-orange px-4 py-2.5 text-sm font-semibold text-white hover:bg-koopje-orange/90"
+              >
+                Reparatie aanmaken
+              </button>
+            </div>
           </div>
 
-          <p className="mb-6 text-sm text-koopje-black/60">
+          <p className="mb-4 text-sm text-koopje-black/60">
             Fietsen in de werkplaats en opgehaalde fietsen die nog afgehandeld
             moeten worden.
           </p>
+
+          <div className="mb-6 inline-flex flex-wrap rounded-xl border border-stone-200 bg-stone-50 p-1">
+            {(
+              [
+                ["alle", `Alle (${orders.length})`],
+                ["garantie", `Garantie (${garantieCount})`],
+                ["verzekering", `Verzekering (${verzekeringCount})`],
+              ] as const
+            ).map(([key, label]) => (
+              <button
+                key={key}
+                type="button"
+                onClick={() => setLijstFilter(key)}
+                className={`rounded-lg px-3 py-1.5 text-sm font-medium transition ${
+                  lijstFilter === key
+                    ? "bg-white text-koopje-black shadow-sm"
+                    : "text-stone-600 hover:text-koopje-black"
+                }`}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
 
           {error && (
             <p className="mb-4 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700">
@@ -1832,6 +2071,16 @@ function WinkelreparatiesPage() {
             <p className="text-sm text-koopje-black/60">
               Geen openstaande winkelreparaties.
             </p>
+          ) : filteredOrders.length === 0 ? (
+            <p className="text-sm text-koopje-black/60">
+              {lijstFilter === "garantie"
+                ? "Geen reparaties met garantie."
+                : lijstFilter === "verzekering"
+                  ? "Geen reparaties met verzekering."
+                  : naamZoek.trim()
+                    ? "Geen reparaties gevonden voor deze naam."
+                    : "Geen openstaande winkelreparaties."}
+            </p>
           ) : (
             <div className="overflow-x-auto rounded-xl border border-stone-200">
               <table className="min-w-[1100px] w-full text-left text-sm">
@@ -1848,7 +2097,7 @@ function WinkelreparatiesPage() {
                   </tr>
                 </thead>
                 <tbody>
-                  {orders.map((order) => {
+                  {filteredOrders.map((order) => {
                     const opgehaald =
                       opgehaaldJaNee({ type: order.type as OrderType }) === "ja"
                         ? "Ja"
@@ -1884,27 +2133,36 @@ function WinkelreparatiesPage() {
                             </span>
                           ) : null}
                         </td>
-                        <td className="min-w-[16rem] px-2 py-2">
-                          <ProductenCell
-                            value={order.producten ?? ""}
-                            lineItemsJson={lineItemsJsonString(order.line_items_json)}
-                            bestellingTotaalPrijs={asNumber(order.bestelling_totaal_prijs)}
-                            eigenRisicoPct={asNumber(order.eigen_risico_pct)}
-                            onSaveMulti={async (fields) => {
-                              await patchWinkel(order.id, fields);
+                        <td className="min-w-[16rem] max-w-[22rem] px-2 py-2">
+                          <button
+                            type="button"
+                            title={order.producten ?? "Producten"}
+                            onClick={() => {
+                              setProductenStartOfferte(false);
+                              setProductenOrder(order);
                             }}
-                            onSaveInsurance={async (fields) => {
-                              await patchWinkel(order.id, fields);
-                            }}
-                          />
+                            className="w-full rounded-lg px-2 py-1.5 text-left text-sm text-stone-700 hover:bg-koopje-orange-light/40"
+                          >
+                            <span className="whitespace-pre-wrap break-words leading-snug">
+                              {order.producten?.trim() || "—"}
+                            </span>
+                            <span className="ml-1 inline-block align-middle text-[10px] text-koopje-orange opacity-70">
+                              ▾
+                            </span>
+                          </button>
                         </td>
                         <td className="px-3 py-3">
                           <button
                             type="button"
                             onClick={() => setGegevensOrder(order)}
-                            className="rounded-lg border border-stone-300 bg-white px-2.5 py-1 text-sm text-koopje-black hover:border-koopje-orange"
+                            className="rounded-lg border border-stone-300 bg-white px-2.5 py-1 text-left text-sm text-koopje-black hover:border-koopje-orange"
                           >
                             Gegevens
+                            <span className="mt-0.5 block text-[11px] font-normal text-koopje-black/50">
+                              {garantieGegevensLabel(
+                                parseGarantieStatus(order.klant_heeft_garantie)
+                              )}
+                            </span>
                           </button>
                         </td>
                         <td className="px-3 py-3">
@@ -1933,14 +2191,27 @@ function WinkelreparatiesPage() {
                           </select>
                         </td>
                         <td className="px-3 py-3">
-                          <button
-                            type="button"
-                            title="Vervolg kiezen"
-                            onClick={() => setVervolgOrder(order)}
-                            className="rounded-lg bg-koopje-orange px-3 py-1.5 text-sm font-medium text-white hover:bg-koopje-orange/90"
-                          >
-                            Vervolg
-                          </button>
+                          <div className="flex flex-col items-stretch gap-1.5">
+                            <button
+                              type="button"
+                              title="Vervolg kiezen"
+                              onClick={() => setVervolgOrder(order)}
+                              className="rounded-lg bg-koopje-orange px-3 py-1.5 text-sm font-medium text-white hover:bg-koopje-orange/90"
+                            >
+                              Vervolg
+                            </button>
+                            <button
+                              type="button"
+                              title="Moneybird-offerte laden"
+                              onClick={() => {
+                                setProductenStartOfferte(true);
+                                setProductenOrder(order);
+                              }}
+                              className="rounded-lg border border-koopje-black/15 bg-white px-3 py-1.5 text-sm text-koopje-black hover:border-koopje-orange"
+                            >
+                              Order heeft al een offerte
+                            </button>
+                          </div>
                         </td>
                       </tr>
                     );
@@ -1965,9 +2236,13 @@ function WinkelreparatiesPage() {
               <p className="text-sm text-koopje-black/45">
                 Geen openstaande winkelafhaal-orders.
               </p>
+            ) : filteredRecent.length === 0 ? (
+              <p className="text-sm text-koopje-black/45">
+                Geen winkelafhaal-orders gevonden voor deze naam.
+              </p>
             ) : (
               <ul className="divide-y divide-koopje-black/10 rounded-xl border border-stone-200">
-                {recent.map((o) => {
+                {filteredRecent.map((o) => {
                   const isContant =
                     String(o.reparatie_betaalwijze ?? "").toLowerCase() ===
                     "contant";
@@ -2104,6 +2379,37 @@ function WinkelreparatiesPage() {
             setVervolgOrder(null);
             setSuccessMsg(message);
             void load();
+          }}
+        />
+      )}
+
+      {productenOrder && (
+        <WinkelReparatieFactuurModal
+          key={`${productenOrder.id}-${productenStartOfferte ? "offerte" : "prod"}`}
+          order={productenOrder}
+          standaard={standaard}
+          startEditing={productenStartOfferte}
+          startWithOfferte={productenStartOfferte}
+          onClose={() => {
+            setProductenOrder(null);
+            setProductenStartOfferte(false);
+          }}
+          onSaved={(next) => {
+            const id = productenOrder.id;
+            const merged = { ...productenOrder, ...next } as WinkelOrder;
+            setOrders((prev) =>
+              prev.map((o) => (o.id === id ? merged : o))
+            );
+            setGegevensOrder((prev) =>
+              prev?.id === id ? ({ ...prev, ...next } as WinkelOrder) : prev
+            );
+            setProductenOrder(null);
+            setProductenStartOfferte(false);
+            setSuccessMsg(
+              productenStartOfferte
+                ? "Offerte geladen en producten opgeslagen."
+                : "Producten opgeslagen."
+            );
           }}
         />
       )}

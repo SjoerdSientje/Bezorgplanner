@@ -21,7 +21,7 @@ export default function ReparatiesHubPage() {
           </div>
 
           <p className="text-koopje-black/70">
-            Winkelreparaties, prijzenlijst, geplande en afgeronde reparaties.
+            Winkelreparaties, prijzenlijst en geplande reparaties.
           </p>
 
           <ul className="mt-8 grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
@@ -55,17 +55,6 @@ export default function ReparatiesHubPage() {
                 <span className="font-medium text-koopje-black">Geplande reparaties</span>
                 <span className="mt-1 block text-sm text-koopje-black/60">
                   Openstaande reparatie-orders bekijken en bewerken
-                </span>
-              </Link>
-            </li>
-            <li>
-              <Link
-                href="/reparaties/afgerond"
-                className="block rounded-xl border border-koopje-black/10 bg-white p-5 shadow-sm transition hover:border-koopje-orange hover:shadow"
-              >
-                <span className="font-medium text-koopje-black">Afgeronde reparaties</span>
-                <span className="mt-1 block text-sm text-koopje-black/60">
-                  Afgeronde reparatie-orders bekijken
                 </span>
               </Link>
             </li>

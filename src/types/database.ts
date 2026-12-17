@@ -99,8 +99,16 @@ export interface Order {
   winkel_wacht_reden?: WinkelWachtReden | null;
   /** Alleen overzicht: of fiets teruggebracht wordt. */
   terugbrengen_intentie?: TerugbrengenIntentie | null;
-  /** Eigen risico % bij vergoeding via verzekering (winkelafhaal/terugbrengen). */
+  /** Of de reparatie (deels) via verzekering vergoed wordt. */
+  vergoeding_via_verzekering?: boolean | null;
+  /** Klant via ons verzekerd (alleen bij vergoeding_via_verzekering). */
+  via_ons_verzekerd?: boolean | null;
+  /** Eigen risico % bij vergoeding via verzekering. */
   eigen_risico_pct?: number | null;
+  /** Eigen risico in € (synchroon met %). */
+  eigen_risico_bedrag?: number | null;
+  /** Of de klant (deels) garantie heeft: ja | nee | onbekend. */
+  klant_heeft_garantie?: "ja" | "nee" | "onbekend" | null;
   /** Meegenomen sleutels/NFC bij ophaal (alleen "Ja"-items; id + aantal 1|2). */
   ophalen_meegenomen_json?:
     | Array<{ id: string; aantal: 1 | 2 } | string>

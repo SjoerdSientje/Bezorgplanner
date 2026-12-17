@@ -223,6 +223,9 @@ export default function MarktplaatsGeplandClient() {
         if (d.rules) setProductRules(normalizeProductDefaultItemsRules(d.rules));
       })
       .catch(() => {});
+    void fetch("/api/shopify/product-search?warmup=1", { cache: "no-store" }).catch(
+      () => {}
+    );
   }, [load]);
 
   function startEdit(o: OrderRow) {

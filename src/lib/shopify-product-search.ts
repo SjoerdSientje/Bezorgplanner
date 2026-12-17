@@ -1,8 +1,8 @@
 import {
   fetchActiveFatbikeProductsCached,
-  fetchAllShopifyProducts,
+  fetchActiveShopifyProductsCached,
   fetchFatbikeCollectionProductIds,
-  searchShopifyProducts,
+  warmupShopifyOrderFormProductCaches,
   type ShopifyAdminProduct,
   type ShopifyAdminProductVariant,
 } from "@/lib/shopify-admin";
@@ -39,65 +39,16 @@ function productImageUrl(product: ShopifyAdminProduct): string | null {
 }
 
 export { tokenizeSearchQuery, matchesSearchQuery as matchesAllSearchTokens };
+export { warmupShopifyOrderFormProductCaches };
 
 function productHaystack(product: ShopifyAdminProduct): string {
   return `${product.title} ${product.product_type} ${product.tags} ${product.vendor}`;
 }
 
-function uniqueSearchTerms(query: string, tokens: string[]): string[] {
-  const seen = new Set<string>();
-  const terms: string[] = [];
-  const add = (t: string) => {
-    const key = t.trim().toLowerCase();
-    if (!key || seen.has(key)) return;
-    seen.add(key);
-    terms.push(t.trim());
-  };
-  add(query);
-  for (const token of tokens) add(token);
-  // Ook compacte vorm voor Shopify title= API ("gt2000" vs "GT-2000")
-  const compact = query.replace(/[^a-zA-Z0-9]+/g, "");
-  if (compact.length >= 2) add(compact);
-  return terms.slice(0, 5);
-}
-
-async function collectProductsForTokens(
-  query: string,
-  tokens: string[],
-  kind?: ShopifyProductSearchKind
-): Promise<Map<number, ShopifyAdminProduct>> {
-  const productMap = new Map<number, ShopifyAdminProduct>();
-
-  for (const term of uniqueSearchTerms(query, tokens)) {
-    const batch = await searchShopifyProducts(term, 50, { status: "active" });
-    for (const p of batch) productMap.set(p.id, p);
-    if (productMap.size >= 60) break;
-  }
-
-  // Fiets: altijd ook lokaal in alle-fatbikes zoeken. Shopify title-search op
-  // "V8 ultra" vult anders met ADO Air 28 Ultra e.d. en mist OUXI V8 Ultra.
-  if (kind === "fiets") {
-    const fatbikes = await fetchActiveFatbikeProductsCached();
-    for (const p of fatbikes) {
-      if (matchesSearchQuery(productHaystack(p), query)) {
-        productMap.set(p.id, p);
-      }
-    }
-  } else if (productMap.size < 8) {
-    const all = await fetchAllShopifyProducts({ maxPages: 5, status: "active" });
-    for (const p of all) {
-      if (matchesSearchQuery(productHaystack(p), query)) {
-        productMap.set(p.id, p);
-      }
-    }
-  }
-
-  return productMap;
-}
-
 /**
  * Live Shopify-producten voor orderformulieren (MP e.d.).
- * Geen voorraadgroepering — elke actieve variant is een aparte suggestie.
+ * Zoekt lokaal in een server-side cache (~5 min) i.p.v. meerdere sequentiële
+ * Admin API title-searches per toetsaanslag.
  *
  * `kind`:
  * - fiets → alleen actieve producten in collectie "alle-fatbikes"
@@ -114,27 +65,49 @@ export async function searchShopifyProductsForOrderForm(
   const tokens = tokenizeSearchQuery(q);
   if (tokens.length === 0) return [];
 
-  const [products, fatbikeIds] = await Promise.all([
-    collectProductsForTokens(q, tokens, kind),
-    kind ? fetchFatbikeCollectionProductIds() : Promise.resolve(null),
-  ]);
+  let candidates: ShopifyAdminProduct[] = [];
+
+  if (kind === "fiets") {
+    // Alleen fatbike-collectie — sneller én minder ruis (ADO Ultra vs V8 Ultra).
+    candidates = await fetchActiveFatbikeProductsCached();
+  } else if (kind === "extra") {
+    const [all, fatbikeIds] = await Promise.all([
+      fetchActiveShopifyProductsCached(),
+      fetchFatbikeCollectionProductIds(),
+    ]);
+    candidates = all.filter((p) => !fatbikeIds.has(p.id));
+  } else {
+    candidates = await fetchActiveShopifyProductsCached();
+  }
+
+  const matchedProducts = candidates.filter((p) =>
+    matchesSearchQuery(productHaystack(p), q)
+  );
+
   const results: ShopifyProductSearchResult[] = [];
-
-  for (const product of Array.from(products.values())) {
-    if (fatbikeIds) {
-      const inFatbikes = fatbikeIds.has(product.id);
-      if (kind === "fiets" && !inFatbikes) continue;
-      if (kind === "extra" && inFatbikes) continue;
-    }
-
+  for (const product of matchedProducts) {
     const imageUrl = productImageUrl(product);
-    for (const variant of product.variants ?? []) {
+    const variants = product.variants ?? [];
+    let added = 0;
+    for (const variant of variants) {
       const title = buildShopifyLineItemTitle(product, variant);
       if (!matchesSearchQuery(title, q)) continue;
       results.push({
         shopify_product_id: product.id,
         shopify_variant_id: variant.id,
         title,
+        price: variant.price ?? null,
+        image_url: imageUrl,
+      });
+      added += 1;
+    }
+    // Product matcht (tags/type) maar varianttitels niet → toch tonen (Default Title e.d.).
+    if (added === 0 && variants.length > 0) {
+      const variant = variants[0]!;
+      results.push({
+        shopify_product_id: product.id,
+        shopify_variant_id: variant.id,
+        title: buildShopifyLineItemTitle(product, variant),
         price: variant.price ?? null,
         image_url: imageUrl,
       });

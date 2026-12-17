@@ -38,6 +38,7 @@ import {
   formatRouteVertrektijdenContext,
   updateSavedRouteNaam,
 } from "@/lib/route-vertrektijden";
+import { matchesSearchQuery } from "@/lib/search-match";
 import {
   orderLegNummerValue,
   segmentsFromOrderLegs,
@@ -81,6 +82,7 @@ function extractPhoneFromBelLink(value: string): string | null {
 export default function RitjesVandaagPage() {
   const [orders, setOrders] = useState<RitjesOrderFromApi[]>([]);
   const [loading, setLoading] = useState(true);
+  const [naamZoek, setNaamZoek] = useState("");
   const [activeTab, setActiveTab] = useState<"alle" | "sjoerd" | "morgen">("alle");
   // Verhoog dit ALLEEN na een echte server-fetch zodat EditableSheetTable zijn waarden reset.
   // Cel-edits mogen dit NIET verhogen (dat veroorzaakt de page-flash).
@@ -289,6 +291,11 @@ export default function RitjesVandaagPage() {
     };
   }, [fetchRitjes]);
 
+  const matchesNaam = useCallback(
+    (o: RitjesOrderFromApi) => matchesSearchQuery(String(o.naam ?? ""), naamZoek),
+    [naamZoek]
+  );
+
   const visibleRows = useMemo(() => {
     let filtered =
       activeTab === "morgen"
@@ -298,6 +305,8 @@ export default function RitjesVandaagPage() {
         : orders
             .map((o, idx) => ({ o, idx }))
             .filter((x) => x.o.in_morgen_tab !== true);
+
+    filtered = filtered.filter((x) => matchesNaam(x.o));
 
     if (activeTab === "morgen" && filtered.length > 1) {
       const sorted = sortRoutesTabOrders(filtered.map((x) => x.o));
@@ -312,7 +321,7 @@ export default function RitjesVandaagPage() {
       orders: filtered.map((x) => x.o),
       sourceIndices: filtered.map((x) => x.idx),
     };
-  }, [orders, activeTab]);
+  }, [orders, activeTab, matchesNaam]);
 
   useEffect(() => {
     setPlanningAgentRitjesContext(
@@ -343,13 +352,27 @@ export default function RitjesVandaagPage() {
   }, [orders]);
 
   const alleRittenOpen = useMemo(
-    () => orders.filter((o) => o.in_morgen_tab !== true) as AlleRittenOrder[],
-    [orders]
+    () =>
+      orders.filter(
+        (o) => o.in_morgen_tab !== true && matchesNaam(o)
+      ) as AlleRittenOrder[],
+    [orders, matchesNaam]
   );
 
   const alleRittenKlaarzetten = useMemo(
-    () => orders.filter((o) => o.in_morgen_tab === true) as AlleRittenOrder[],
-    [orders]
+    () =>
+      orders.filter(
+        (o) => o.in_morgen_tab === true && matchesNaam(o)
+      ) as AlleRittenOrder[],
+    [orders, matchesNaam]
+  );
+
+  const sjoerdLijstOrders = useMemo(
+    () =>
+      orders.filter(
+        (o) => o.in_morgen_tab !== true && matchesNaam(o)
+      ) as AlleRittenOrder[],
+    [orders, matchesNaam]
   );
 
   const ROUTE_HEADER_COLORS: Record<number, string> = {
@@ -685,16 +708,39 @@ export default function RitjesVandaagPage() {
             >
               {loading ? "Laden…" : "Verversen"}
             </button>
+            <div className="relative min-w-[12rem] w-full sm:ml-auto sm:w-64">
+              <svg
+                className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-koopje-black/40"
+                fill="none"
+                stroke="currentColor"
+                viewBox="0 0 24 24"
+                aria-hidden
+              >
+                <path
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  strokeWidth={2}
+                  d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z"
+                />
+              </svg>
+              <input
+                type="search"
+                value={naamZoek}
+                onChange={(e) => setNaamZoek(e.target.value)}
+                placeholder="Zoek op naam…"
+                className="w-full rounded-xl border border-koopje-black/20 bg-white py-2 pl-9 pr-3 text-sm text-koopje-black placeholder:text-koopje-black/40"
+              />
+            </div>
           </div>
 
           <div className="mb-4 inline-flex rounded-xl border border-stone-200 bg-stone-50 p-1">
             {(["alle", "sjoerd", "morgen"] as const).map((tab) => {
               const label =
                 tab === "alle"
-                  ? `Alle ritten (${orders.length})`
+                  ? `Alle ritten (${alleRittenOpen.length + alleRittenKlaarzetten.length})`
                   : tab === "sjoerd"
-                  ? `Lijst Sjoerd (${orders.filter((o) => o.in_morgen_tab !== true && isOrderReadyForSjoerdLijst(o)).length})`
-                  : `Routes (${orders.filter((o) => o.in_morgen_tab === true).length})`;
+                  ? `Lijst Sjoerd (${orders.filter((o) => o.in_morgen_tab !== true && matchesNaam(o) && isOrderReadyForSjoerdLijst(o)).length})`
+                  : `Routes (${alleRittenKlaarzetten.length})`;
               return (
                 <button
                   key={tab}
@@ -867,7 +913,7 @@ export default function RitjesVandaagPage() {
             >
               <LijstSjoerd
                 ref={lijstSjoerdRef}
-                orders={orders.filter((o) => o.in_morgen_tab !== true) as AlleRittenOrder[]}
+                orders={sjoerdLijstOrders}
                 onPatch={patchOrderById}
                 onReorderComplete={handleReorderComplete}
                 onDirtyChange={setRoutesDirty}

@@ -216,6 +216,10 @@ export default function NieuwMarktplaatsOrderClient() {
         if (data.rules) setProductRules(normalizeProductDefaultItemsRules(data.rules));
       })
       .catch(() => {});
+    // Shopify-cataloguscache warmen vóór de eerste productzoekopdracht.
+    void fetch("/api/shopify/product-search?warmup=1", { cache: "no-store" }).catch(
+      () => {}
+    );
   }, []);
 
   function setField(id: keyof FormData, value: string) {

@@ -478,6 +478,43 @@ export async function POST(request: NextRequest) {
       fiets_ook_opgehaald: fietsOokOpgehaald,
       voorrij_km: voorrijKm,
       voorrij_bedrag: voorrijBedrag,
+      klant_heeft_garantie: (() => {
+        const raw = String(body.klant_heeft_garantie ?? "")
+          .trim()
+          .toLowerCase();
+        if (raw === "ja" || raw === "nee" || raw === "onbekend") return raw;
+        return "onbekend";
+      })(),
+      vergoeding_via_verzekering: Boolean(body.vergoeding_via_verzekering),
+      via_ons_verzekerd: Boolean(body.vergoeding_via_verzekering)
+        ? body.via_ons_verzekerd == null
+          ? null
+          : Boolean(body.via_ons_verzekerd)
+        : null,
+      eigen_risico_pct: (() => {
+        if (!Boolean(body.vergoeding_via_verzekering)) return null;
+        if (body.eigen_risico_pct == null || body.eigen_risico_pct === "") {
+          return null;
+        }
+        const pct =
+          typeof body.eigen_risico_pct === "number"
+            ? body.eigen_risico_pct
+            : parseFloat(String(body.eigen_risico_pct).replace(",", "."));
+        return Number.isFinite(pct)
+          ? Math.min(100, Math.max(0, Math.round(pct * 100) / 100))
+          : null;
+      })(),
+      eigen_risico_bedrag: (() => {
+        if (!Boolean(body.vergoeding_via_verzekering)) return null;
+        if (body.eigen_risico_bedrag == null || body.eigen_risico_bedrag === "") {
+          return null;
+        }
+        const b =
+          typeof body.eigen_risico_bedrag === "number"
+            ? body.eigen_risico_bedrag
+            : parseFloat(String(body.eigen_risico_bedrag).replace(",", "."));
+        return Number.isFinite(b) ? Math.round(b * 100) / 100 : null;
+      })(),
       reparatie_regels_json: productenNogNietBekend
         ? []
         : stripVoorrijFromRegels(expanded),

@@ -69,6 +69,30 @@ export default async function AfgerdondeOrdersPage() {
                 </Link>
               </li>
             )}
+
+            <li>
+              <Link
+                href="/afgeronde-orders/reparaties"
+                className="group flex flex-col rounded-xl border border-koopje-black/10 bg-white p-6 shadow-sm transition hover:border-koopje-orange hover:shadow-md focus:outline-none focus:ring-2 focus:ring-koopje-orange focus:ring-offset-2"
+              >
+                <span className="flex h-10 w-10 items-center justify-center rounded-lg bg-koopje-orange-light text-koopje-orange transition group-hover:bg-koopje-orange group-hover:text-white">
+                  <svg className="h-5 w-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                      strokeWidth={2}
+                      d="M14.7 6.3a1 1 0 000 1.4l1.6 1.6a1 1 0 001.4 0l3.77-3.77a6 6 0 01-7.94 7.94l-6.91 6.91a2.12 2.12 0 01-3-3l6.91-6.91a6 6 0 017.94-7.94l-3.76 3.76z"
+                    />
+                  </svg>
+                </span>
+                <span className="mt-4 font-medium text-koopje-black">
+                  Afgeronde reparaties
+                </span>
+                <span className="mt-1 text-sm text-koopje-black/60">
+                  Afgeronde reparatie-orders bekijken
+                </span>
+              </Link>
+            </li>
           </ul>
         </div>
       </main>

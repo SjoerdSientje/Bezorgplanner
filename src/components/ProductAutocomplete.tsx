@@ -35,8 +35,23 @@ interface Props {
   productKind?: ShopifyProductKind;
 }
 
-const DEBOUNCE_MS = 280;
+const DEBOUNCE_MS = 180;
 const MIN_QUERY_LEN = 2;
+
+/** Eén gedeelde warmup per browser-tab (MP + reparatie). */
+let shopifyWarmupPromise: Promise<void> | null = null;
+
+function warmupShopifyProductSearch(): void {
+  if (shopifyWarmupPromise) return;
+  shopifyWarmupPromise = fetch("/api/shopify/product-search?warmup=1", {
+    cache: "no-store",
+  })
+    .then(() => undefined)
+    .catch(() => {
+      // Volgende mount mag opnieuw proberen.
+      shopifyWarmupPromise = null;
+    });
+}
 
 function SuggestionImage({ src, alt }: { src: string | null | undefined; alt: string }) {
   const [failed, setFailed] = useState(false);
@@ -103,6 +118,12 @@ export default function ProductAutocomplete({
     document.addEventListener("mousedown", handler);
     return () => document.removeEventListener("mousedown", handler);
   }, []);
+
+  // Cataloguscache alvast warmen zodat de eerste zoekopdracht niet op Shopify wacht.
+  useEffect(() => {
+    if (searchSource !== "shopify") return;
+    warmupShopifyProductSearch();
+  }, [searchSource]);
 
   // Bij wisselen fiets/extra: suggesties legen; alleen opnieuw zoeken als het veld focus heeft.
   useEffect(() => {

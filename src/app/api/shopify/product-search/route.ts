@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { requireAccountEmail } from "@/lib/account";
 import {
   searchShopifyProductsForOrderForm,
+  warmupShopifyOrderFormProductCaches,
   type ShopifyProductSearchKind,
 } from "@/lib/shopify-product-search";
 import { ShopifyAdminError } from "@/lib/shopify-admin";
@@ -17,6 +18,15 @@ function parseKind(raw: string | null): ShopifyProductSearchKind | undefined {
 export async function GET(request: NextRequest) {
   try {
     requireAccountEmail(request);
+    const warmup = request.nextUrl.searchParams.get("warmup") === "1";
+    if (warmup) {
+      await warmupShopifyOrderFormProductCaches();
+      return NextResponse.json(
+        { ok: true },
+        { headers: { "Cache-Control": "no-store" } }
+      );
+    }
+
     const q = request.nextUrl.searchParams.get("q") ?? "";
     const kind = parseKind(request.nextUrl.searchParams.get("kind"));
 

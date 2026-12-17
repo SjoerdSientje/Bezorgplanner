@@ -9,11 +9,21 @@ import MoneybirdContactEmailAutocomplete from "@/components/MoneybirdContactEmai
 import OrderMedewerkerPicker from "@/components/OrderMedewerkerPicker";
 import type { OrderMedewerker } from "@/lib/order-medewerker";
 import ProductAutocomplete from "@/components/ProductAutocomplete";
+import GarantieFields from "@/components/GarantieFields";
+import VerzekeringFields, {
+  emptyVerzekering,
+  verzekeringToPatch,
+  type VerzekeringValues,
+} from "@/components/VerzekeringFields";
 import {
   moneybirdContactFillsEqual,
   moneybirdContactUpdateConfirmMessage,
   type MoneybirdContactFormFill,
 } from "@/lib/moneybird-contact-shared";
+import {
+  applyDraftOnderdeelGarantie,
+  type GarantieStatus,
+} from "@/lib/reparatie-garantie";
 import {
   arbeidPrijsIncl,
   arbeidUrenFromPrijsIncl,
@@ -35,6 +45,7 @@ type DraftOnderdeel = {
   key: string;
   naam: string;
   prijs_incl: string;
+  prijs_orig?: string;
   shopify_product_id?: number | null;
   shopify_variant_id?: number | null;
 };
@@ -47,6 +58,7 @@ type DraftRegel = {
   naam: string;
   onderdelen: DraftOnderdeel[];
   arbeid_uren: string;
+  garantie?: boolean;
 };
 
 function mkKey() {
@@ -75,11 +87,8 @@ const CREATE_SOORTEN: Array<{ value: ReparatieSoort; label: string }> = [
 ];
 
 function offerteAllowed(soort: ReparatieSoort): boolean {
-  return (
-    soort === "reparatie_terugbrengen" ||
-    soort === "reparatie_winkel" ||
-    soort === "reparatie_deur"
-  );
+  // Winkelreparatie: offerte laden gebeurt per rij op Winkelreparaties, niet bij aanmaken.
+  return soort === "reparatie_terugbrengen" || soort === "reparatie_deur";
 }
 
 export default function ReparatieAanmakenForm({
@@ -132,6 +141,11 @@ export default function ReparatieAanmakenForm({
   const [voorrijLoading, setVoorrijLoading] = useState(false);
   const [voorrijBedragStr, setVoorrijBedragStr] = useState("");
   const [voorrijManual, setVoorrijManual] = useState(false);
+  const [verzekering, setVerzekering] = useState<VerzekeringValues>(emptyVerzekering);
+  const [garantieStatus, setGarantieStatus] =
+    useState<GarantieStatus>("onbekend");
+  const [arbeidGarantie, setArbeidGarantie] = useState(false);
+  const [arbeidPrijsOrig, setArbeidPrijsOrig] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -172,6 +186,10 @@ export default function ReparatieAanmakenForm({
 
   useEffect(() => {
     void loadStandaard();
+    // Shopify-cataloguscache warmen voor snellere productzoekopdrachten.
+    void fetch("/api/shopify/product-search?warmup=1", { cache: "no-store" }).catch(
+      () => {}
+    );
   }, [loadStandaard]);
 
   const volledigAdres = useMemo(
@@ -332,6 +350,98 @@ export default function ReparatieAanmakenForm({
       );
     });
   }
+
+  function applyRegelGarantie(key: string, on: boolean) {
+    setRegels((prev) =>
+      prev.map((r) => {
+        if (r.key !== key) return r;
+        if (Boolean(r.garantie) === on) return r;
+        return {
+          ...r,
+          garantie: on,
+          onderdelen: r.onderdelen.map((o) =>
+            applyDraftOnderdeelGarantie(o, on)
+          ),
+        };
+      })
+    );
+    if (on) setGarantieStatus("ja");
+  }
+
+  function applyArbeidGarantie(on: boolean) {
+    if (on === arbeidGarantie) return;
+    if (on) {
+      setArbeidPrijsOrig(arbeidBedragStr || "0");
+      setArbeidGarantie(true);
+      setGarantieStatus("ja");
+      setArbeidBedrag("0");
+    } else {
+      const restore = arbeidPrijsOrig ?? "0";
+      setArbeidGarantie(false);
+      setArbeidPrijsOrig(null);
+      setArbeidBedrag(restore);
+    }
+  }
+
+  function applyGarantieAlles() {
+    setGarantieStatus("ja");
+    setRegels((prev) =>
+      prev.map((r) => ({
+        ...r,
+        garantie: true,
+        onderdelen: r.onderdelen.map((o) =>
+          applyDraftOnderdeelGarantie(o, true)
+        ),
+      }))
+    );
+    if (!arbeidGarantie) {
+      setArbeidPrijsOrig(arbeidBedragStr || "0");
+      setArbeidGarantie(true);
+      setArbeidBedrag("0");
+    }
+  }
+
+  function handleGarantieStatusChange(next: GarantieStatus) {
+    setGarantieStatus(next);
+    if (next !== "ja") {
+      setRegels((prev) =>
+        prev.map((r) => ({
+          ...r,
+          garantie: false,
+          onderdelen: r.onderdelen.map((o) =>
+            applyDraftOnderdeelGarantie(o, false)
+          ),
+        }))
+      );
+      if (arbeidGarantie) {
+        const restore = arbeidPrijsOrig ?? "0";
+        setArbeidGarantie(false);
+        setArbeidPrijsOrig(null);
+        setArbeidBedrag(restore);
+      }
+    }
+  }
+
+  const garantieRegelToggles = useMemo(
+    () =>
+      regels
+        .filter((r) => {
+          if (r.mode === "vrij") return Boolean(r.naam.trim());
+          return r.onderdelen.some((o) => o.naam.trim());
+        })
+        .map((r) => ({
+          key: r.key,
+          label:
+            r.mode === "vrij"
+              ? r.naam.trim()
+              : r.onderdelen
+                  .map((o) => o.naam.trim())
+                  .filter(Boolean)
+                  .join(" + ") || r.naam,
+          garantie: Boolean(r.garantie),
+        })),
+    [regels]
+  );
 
   function addStandaardRegel(id: string) {
     const s = standaard.find((i) => i.id === id);
@@ -638,32 +748,48 @@ export default function ReparatieAanmakenForm({
       const arbeidUren = arbeidUrenFromPrijsIncl(arbeidBedragParsed);
       const payloadRegels = needsProducts
         ? regels.map((r, i) => {
-            const uren = i === 0 ? arbeidUren : 0;
+            const uren = i === 0 ? (arbeidGarantie ? 0 : arbeidUren) : 0;
+            const onderGarantie = Boolean(r.garantie);
+            const mapOnderdeel = (o: DraftOnderdeel) => {
+              const prijs =
+                parseFloat(o.prijs_incl.replace(",", ".")) || 0;
+              const voor =
+                o.prijs_orig != null
+                  ? parseFloat(o.prijs_orig.replace(",", ".")) || 0
+                  : null;
+              return {
+                naam: o.naam.trim(),
+                prijs_incl: prijs,
+                prijs_voor_garantie: onderGarantie
+                  ? voor != null && voor > 0
+                    ? voor
+                    : null
+                  : null,
+                shopify_product_id: o.shopify_product_id ?? null,
+                shopify_variant_id: o.shopify_variant_id ?? null,
+              };
+            };
             if (r.mode === "vrij") {
               const naam = r.naam.trim();
-              const prijs =
-                parseFloat(
-                  (r.onderdelen[0]?.prijs_incl ?? "0").replace(",", ".")
-                ) || 0;
+              const o0 = r.onderdelen[0];
+              const mapped = o0
+                ? mapOnderdeel({ ...o0, naam })
+                : { naam, prijs_incl: 0, prijs_voor_garantie: null };
               return {
                 kind: "custom" as const,
                 naam,
                 onderdeel_naam: naam,
-                onderdeel_prijs_incl: prijs,
+                onderdeel_prijs_incl: mapped.prijs_incl,
                 shopify_product_id: null,
                 shopify_variant_id: null,
-                onderdelen: [{ naam, prijs_incl: prijs }],
+                onderdelen: [mapped],
                 arbeid_uren: uren,
+                onder_garantie: onderGarantie || null,
               };
             }
             const onderdelen = r.onderdelen
               .filter((o) => o.naam.trim())
-              .map((o) => ({
-                naam: o.naam.trim(),
-                prijs_incl: parseFloat(o.prijs_incl.replace(",", ".")) || 0,
-                shopify_product_id: o.shopify_product_id ?? null,
-                shopify_variant_id: o.shopify_variant_id ?? null,
-              }));
+              .map(mapOnderdeel);
             const onderdeelPrijs = onderdelen.reduce(
               (s, o) => s + o.prijs_incl,
               0
@@ -676,6 +802,7 @@ export default function ReparatieAanmakenForm({
                 onderdeel_prijs_incl: onderdeelPrijs,
                 onderdelen,
                 arbeid_uren: uren,
+                onder_garantie: onderGarantie || null,
               };
             }
             const first = onderdelen[0];
@@ -688,6 +815,7 @@ export default function ReparatieAanmakenForm({
               shopify_variant_id: first?.shopify_variant_id ?? null,
               onderdelen,
               arbeid_uren: uren,
+              onder_garantie: onderGarantie || null,
             };
           })
         : [];
@@ -734,6 +862,12 @@ export default function ReparatieAanmakenForm({
           model: modelFiets.trim() || (isWinkel ? "Onbekend" : ""),
           regels: payloadRegels,
           voorrij_bedrag: showVoorrij ? voorrijTotaalParsed ?? 0 : 0,
+          ...(isWinkel || soort === "reparatie_deur"
+            ? {
+                klant_heeft_garantie: garantieStatus,
+                ...verzekeringToPatch(verzekering, totaal),
+              }
+            : {}),
         }),
       });
       const data = await res.json();
@@ -1487,6 +1621,37 @@ export default function ReparatieAanmakenForm({
                   </label>
                 </div>
               </section>
+            )}
+
+            {(soort === "reparatie_winkel" || soort === "reparatie_deur") && (
+              <>
+                <section className="space-y-2 rounded-xl border border-koopje-black/10 bg-stone-50/50 p-4">
+                  <h2 className="text-sm font-medium text-koopje-black">
+                    Garantie
+                  </h2>
+                  <GarantieFields
+                    status={garantieStatus}
+                    onStatusChange={handleGarantieStatusChange}
+                    regels={garantieRegelToggles}
+                    onToggleRegel={applyRegelGarantie}
+                    onToggleAlles={applyGarantieAlles}
+                    arbeidGarantie={arbeidGarantie}
+                    onToggleArbeid={
+                      regels.length > 0 ? applyArbeidGarantie : undefined
+                    }
+                  />
+                </section>
+                <section className="space-y-2 rounded-xl border border-koopje-black/10 bg-stone-50/50 p-4">
+                  <h2 className="text-sm font-medium text-koopje-black">
+                    Verzekering
+                  </h2>
+                  <VerzekeringFields
+                    value={verzekering}
+                    onChange={setVerzekering}
+                    totaal={totaal}
+                  />
+                </section>
+              </>
             )}
 
             <div className={`flex gap-2 ${embedded ? "sticky bottom-0 bg-white pt-2" : ""}`}>

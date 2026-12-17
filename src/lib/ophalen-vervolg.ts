@@ -227,6 +227,9 @@ export async function assertOphaalWachtkamerOrder(
 
 function parseEigenRisicoPct(body: Record<string, unknown>): number | null {
   if (!body.vergoeding_via_verzekering) return null;
+  if (body.eigen_risico_pct == null || body.eigen_risico_pct === "") {
+    return 0;
+  }
   const pct =
     typeof body.eigen_risico_pct === "number"
       ? body.eigen_risico_pct
@@ -235,6 +238,27 @@ function parseEigenRisicoPct(body: Record<string, unknown>): number | null {
     throw new Error("Vul een eigen risico tussen 0 en 100% in.");
   }
   return Math.round(pct * 100) / 100;
+}
+
+function parseEigenRisicoBedrag(body: Record<string, unknown>): number | null {
+  if (!body.vergoeding_via_verzekering) return null;
+  if (body.eigen_risico_bedrag == null || body.eigen_risico_bedrag === "") {
+    return null;
+  }
+  const b =
+    typeof body.eigen_risico_bedrag === "number"
+      ? body.eigen_risico_bedrag
+      : parseFloat(String(body.eigen_risico_bedrag).replace(",", "."));
+  if (!Number.isFinite(b) || b < 0) return null;
+  return Math.round(b * 100) / 100;
+}
+
+function parseViaOnsVerzekerd(body: Record<string, unknown>): boolean | null {
+  if (!body.vergoeding_via_verzekering) return null;
+  if (body.via_ons_verzekerd == null || body.via_ons_verzekerd === "") {
+    return null;
+  }
+  return Boolean(body.via_ons_verzekerd);
 }
 
 function withEigenRisicoLines(
@@ -393,6 +417,13 @@ export async function createTerugbrengenFromOphalen(
     datum: datumDb,
     gekoppeld_ophalen_order_id: src.id,
     ophalen_meegenomen_json: meegenomen,
+    klant_heeft_garantie: (() => {
+      const raw = String(body.klant_heeft_garantie ?? src.klant_heeft_garantie ?? "")
+        .trim()
+        .toLowerCase();
+      if (raw === "ja" || raw === "nee" || raw === "onbekend") return raw;
+      return "onbekend";
+    })(),
     moneybird_invoice_id: null as string | null,
   };
 
@@ -412,6 +443,8 @@ export async function createTerugbrengenFromOphalen(
   let moneybirdInvoiceId: string | null = null;
   const allowMoneybird = mayCreateMoneybirdInvoicesForOwner(ownerEmail);
   const eigenRisicoPct = parseEigenRisicoPct(body);
+  const eigenRisicoBedrag = parseEigenRisicoBedrag(body);
+  const viaOnsVerzekerd = parseViaOnsVerzekerd(body);
   if (allowMoneybird && betaalwijze === "factuur") {
     const { first, last } = splitName(naam);
     // Factuurcontact: ophaal-adres (MB-klant), niet eventueel ander terugbrengadres.
@@ -427,7 +460,7 @@ export async function createTerugbrengenFromOphalen(
     };
     const baseLines = lineItemsToInvoiceLines(lineItems);
     const insured =
-      eigenRisicoPct != null
+      eigenRisicoPct != null && eigenRisicoPct > 0
         ? withEigenRisicoLines(baseLines, totaal, eigenRisicoPct)
         : null;
     const inv = await upsertReparatieSalesInvoice({
@@ -444,7 +477,19 @@ export async function createTerugbrengenFromOphalen(
       .from("orders")
       .update({
         moneybird_invoice_id: moneybirdInvoiceId,
+        ...(() => {
+          const raw = String(body.klant_heeft_garantie ?? "")
+            .trim()
+            .toLowerCase();
+          if (raw === "ja" || raw === "nee" || raw === "onbekend") {
+            return { klant_heeft_garantie: raw };
+          }
+          return {};
+        })(),
+        vergoeding_via_verzekering: Boolean(body.vergoeding_via_verzekering),
+        via_ons_verzekerd: viaOnsVerzekerd,
         eigen_risico_pct: eigenRisicoPct,
+        eigen_risico_bedrag: eigenRisicoBedrag,
       })
       .eq("id", order.id);
 
@@ -584,6 +629,8 @@ export async function completeWinkelafhaalFromOphalen(
 
   let invoiceId: string | null = null;
   const eigenRisicoPct = contant ? null : parseEigenRisicoPct(body);
+  const eigenRisicoBedrag = contant ? null : parseEigenRisicoBedrag(body);
+  const viaOnsVerzekerd = contant ? null : parseViaOnsVerzekerd(body);
 
   if (contant) {
     // Eventuele oude conceptfactuur weg — contant heeft geen MB-factuur.
@@ -667,7 +714,21 @@ export async function completeWinkelafhaalFromOphalen(
       moneybird_invoice_id: invoiceId,
       reparatie_betaalwijze: betaalwijze,
       winkel_status: "klaar",
+      klant_heeft_garantie: (() => {
+        const raw = String(
+          body.klant_heeft_garantie ?? src.klant_heeft_garantie ?? ""
+        )
+          .trim()
+          .toLowerCase();
+        if (raw === "ja" || raw === "nee" || raw === "onbekend") return raw;
+        return "onbekend";
+      })(),
+      vergoeding_via_verzekering: contant
+        ? false
+        : Boolean(body.vergoeding_via_verzekering),
+      via_ons_verzekerd: viaOnsVerzekerd,
       eigen_risico_pct: eigenRisicoPct,
+      eigen_risico_bedrag: eigenRisicoBedrag,
       link_factuur: null,
     })
     .eq("id", src.id)

@@ -46,7 +46,6 @@ function buildGroups(mpPaused: boolean): NavGroup[] {
         { href: "/reparaties/winkelreparaties", label: "Winkelreparaties" },
         { href: "/reparaties/prijzenlijst", label: "Prijzenlijst" },
         { href: "/reparaties/gepland", label: "Geplande reparaties" },
-        { href: "/reparaties/afgerond", label: "Afgeronde reparaties" },
       ],
     },
     {
@@ -76,6 +75,7 @@ function buildGroups(mpPaused: boolean): NavGroup[] {
         ...(!mpPaused
           ? [{ href: "/bezorgplanner/mp-orders", label: "MP orders" }]
           : []),
+        { href: "/afgeronde-orders/reparaties", label: "Afgeronde reparaties" },
       ],
     },
     {

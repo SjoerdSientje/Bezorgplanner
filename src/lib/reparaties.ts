@@ -38,6 +38,8 @@ export function reparatieSoortHeeftProducten(soort: ReparatieSoort): boolean {
 export type ReparatieOnderdeel = {
   naam: string;
   prijs_incl: number;
+  /** Originele prijs vóór garantie (€0); voor herstel. */
+  prijs_voor_garantie?: number | null;
   shopify_product_id?: number | null;
   shopify_variant_id?: number | null;
 };
@@ -121,6 +123,8 @@ export type ReparatieRegelInput = {
    * Leeg → fallback op standaardnaam / onderdeelnaam.
    */
   kolom_tekst?: string | null;
+  /** Deze regel valt onder garantie → prijs €0. */
+  onder_garantie?: boolean | null;
 };
 
 /** Prefix bovenaan de productenkolom per ordertype. */
@@ -333,6 +337,7 @@ export function expandReparatieRegelsFromInput(
           ? inputOnderdelen.map((o, i) => ({
               naam: o.naam,
               prijs_incl: o.prijs_incl,
+              prijs_voor_garantie: o.prijs_voor_garantie ?? null,
               shopify_product_id:
                 o.shopify_product_id ?? baseOnderdelen[i]?.shopify_product_id ?? null,
               shopify_variant_id:
@@ -360,6 +365,7 @@ export function expandReparatieRegelsFromInput(
           ? Math.max(0, Number(r.arbeid_uren) || 0)
           : Number(s.arbeid_uren) || 0,
         kolom_tekst: String(r.kolom_tekst ?? "").trim() || null,
+        onder_garantie: Boolean(r.onder_garantie) || null,
       });
     } else if (r.kind === "custom") {
       const inputOnderdelen = parseOnderdelenInput(r.onderdelen);
@@ -385,6 +391,7 @@ export function expandReparatieRegelsFromInput(
         onderdelen,
         arbeid_uren: Math.max(0, Number(r.arbeid_uren) || 0),
         kolom_tekst: String(r.kolom_tekst ?? "").trim() || null,
+        onder_garantie: Boolean(r.onder_garantie) || null,
       });
     }
   }
@@ -461,9 +468,15 @@ export function parseOnderdelenInput(raw: unknown): ReparatieOnderdeel[] {
     const r = entry as Record<string, unknown>;
     const naam = String(r.naam ?? r.onderdeel_naam ?? "").trim();
     if (!naam) continue;
+    const prijsVoor =
+      r.prijs_voor_garantie != null &&
+      Number.isFinite(Number(r.prijs_voor_garantie))
+        ? Math.max(0, Number(r.prijs_voor_garantie))
+        : null;
     out.push({
       naam,
       prijs_incl: Math.max(0, Number(r.prijs_incl ?? r.onderdeel_prijs_incl) || 0),
+      prijs_voor_garantie: prijsVoor,
       shopify_product_id:
         r.shopify_product_id != null ? Number(r.shopify_product_id) : null,
       shopify_variant_id:
@@ -688,6 +701,7 @@ export function parseStoredReparatieRegels(raw: unknown): ReparatieRegelInput[] 
         onderdelen: parseOnderdelenInput(r.onderdelen),
         arbeid_uren: Number(r.arbeid_uren) || 0,
         kolom_tekst: r.kolom_tekst != null ? String(r.kolom_tekst) : null,
+        onder_garantie: Boolean(r.onder_garantie) || null,
       });
     } else if (kind === "custom") {
       out.push({
@@ -702,6 +716,7 @@ export function parseStoredReparatieRegels(raw: unknown): ReparatieRegelInput[] 
         onderdelen: parseOnderdelenInput(r.onderdelen),
         arbeid_uren: Number(r.arbeid_uren) || 0,
         kolom_tekst: r.kolom_tekst != null ? String(r.kolom_tekst) : null,
+        onder_garantie: Boolean(r.onder_garantie) || null,
       });
     }
   }

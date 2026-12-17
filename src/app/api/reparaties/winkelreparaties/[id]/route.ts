@@ -98,6 +98,39 @@ export async function PATCH(request: NextRequest, context: Ctx) {
       patch.bestelling_totaal_prijs = Number.isFinite(n) ? n : null;
     }
 
+    if ("klant_heeft_garantie" in body) {
+      const raw = String(body.klant_heeft_garantie ?? "")
+        .trim()
+        .toLowerCase();
+      if (raw === "ja" || raw === "nee" || raw === "onbekend") {
+        patch.klant_heeft_garantie = raw;
+      } else if (body.klant_heeft_garantie == null || body.klant_heeft_garantie === "") {
+        patch.klant_heeft_garantie = "onbekend";
+      } else {
+        return NextResponse.json(
+          { error: "Ongeldige garantie-status (ja/nee/onbekend)." },
+          { status: 400 }
+        );
+      }
+    }
+
+    if ("vergoeding_via_verzekering" in body) {
+      patch.vergoeding_via_verzekering = Boolean(body.vergoeding_via_verzekering);
+      if (!patch.vergoeding_via_verzekering) {
+        patch.via_ons_verzekerd = null;
+        patch.eigen_risico_pct = null;
+        patch.eigen_risico_bedrag = null;
+      }
+    }
+
+    if ("via_ons_verzekerd" in body) {
+      if (body.via_ons_verzekerd == null || body.via_ons_verzekerd === "") {
+        patch.via_ons_verzekerd = null;
+      } else {
+        patch.via_ons_verzekerd = Boolean(body.via_ons_verzekerd);
+      }
+    }
+
     if ("eigen_risico_pct" in body) {
       if (body.eigen_risico_pct == null || body.eigen_risico_pct === "") {
         patch.eigen_risico_pct = null;
@@ -113,6 +146,24 @@ export async function PATCH(request: NextRequest, context: Ctx) {
           );
         }
         patch.eigen_risico_pct = Math.round(pct * 100) / 100;
+      }
+    }
+
+    if ("eigen_risico_bedrag" in body) {
+      if (body.eigen_risico_bedrag == null || body.eigen_risico_bedrag === "") {
+        patch.eigen_risico_bedrag = null;
+      } else {
+        const b =
+          typeof body.eigen_risico_bedrag === "number"
+            ? body.eigen_risico_bedrag
+            : parseFloat(String(body.eigen_risico_bedrag).replace(",", "."));
+        if (!Number.isFinite(b) || b < 0) {
+          return NextResponse.json(
+            { error: "Eigen risico-bedrag is ongeldig." },
+            { status: 400 }
+          );
+        }
+        patch.eigen_risico_bedrag = Math.round(b * 100) / 100;
       }
     }
 
@@ -132,6 +183,7 @@ export async function PATCH(request: NextRequest, context: Ctx) {
       "opmerkingen_klant",
       "producten",
       "line_items_json",
+      "reparatie_regels_json",
       "naam",
       "email",
       "telefoon_nummer",
@@ -140,9 +192,15 @@ export async function PATCH(request: NextRequest, context: Ctx) {
       "adres_url",
       "bel_link",
       "model",
+      "moneybird_estimate_id",
+      "moneybird_estimate_number",
     ] as const) {
       if (key in body) {
         const v = body[key];
+        if (key === "reparatie_regels_json" || key === "line_items_json") {
+          patch[key] = v ?? null;
+          continue;
+        }
         patch[key] =
           v == null || v === ""
             ? null
@@ -150,6 +208,11 @@ export async function PATCH(request: NextRequest, context: Ctx) {
               ? v.trim() || null
               : v;
       }
+    }
+
+    if ("te_betalen" in body) {
+      const n = Number(body.te_betalen);
+      patch.te_betalen = Number.isFinite(n) ? n : null;
     }
 
     const supabase = createServerSupabaseClient();
