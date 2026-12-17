@@ -103,6 +103,20 @@ function formatReservationWhen(iso: string): string {
   }).format(d);
 }
 
+/** Vollediger tijdstip voor mutatie-oorzaak (datum + tijd). */
+function formatMutationWhen(iso: string): string {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso;
+  return new Intl.DateTimeFormat("nl-NL", {
+    weekday: "short",
+    day: "numeric",
+    month: "short",
+    year: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+  }).format(d);
+}
+
 function mutationTypeLabel(t: MutationType): string {
   switch (t) {
     case "inkomend":
@@ -113,6 +127,59 @@ function mutationTypeLabel(t: MutationType): string {
       return "Correctie";
     default:
       return t;
+  }
+}
+
+/** Leesbare oorzaak: Shopify-order #…, scan, handmatig, enz. */
+function mutationCauseLabel(m: {
+  source: InventorySource;
+  orderReference: string | null;
+  note: string | null;
+}): string {
+  const ref = String(m.orderReference ?? "").trim();
+  if (ref) {
+    switch (m.source) {
+      case "shopify":
+        return `Shopify-order ${ref}`;
+      case "marktplaats":
+        return `Marktplaats-order ${ref}`;
+      case "reparatie":
+        return `Reparatie ${ref}`;
+      case "moneybird":
+        return `Moneybird ${ref}`;
+      case "winkel":
+        return `Winkel · ${ref}`;
+      default:
+        return `Order ${ref}`;
+    }
+  }
+
+  const note = String(m.note ?? "").trim();
+  if (note) {
+    const fromNote = note.match(
+      /(?:order|factuur|offerte)\s+#?([A-Za-z0-9._/-]+)/i
+    );
+    if (fromNote?.[1]) {
+      const src = sourceLabel(m.source);
+      return src !== "—" ? `${src}-order ${fromNote[1]}` : `Order ${fromNote[1]}`;
+    }
+  }
+
+  switch (m.source) {
+    case "winkel":
+      return "Winkel-scan";
+    case "handmatig":
+      return "Handmatige mutatie";
+    case "shopify":
+      return "Shopify (geen ordernummer)";
+    case "marktplaats":
+      return "Marktplaats (geen ordernummer)";
+    case "reparatie":
+      return "Reparatie (geen referentie)";
+    case "moneybird":
+      return "Moneybird (geen referentie)";
+    default:
+      return sourceLabel(m.source);
   }
 }
 
@@ -303,6 +370,7 @@ export default function VoorraadbeheerPage() {
       source: InventorySource;
       note: string | null;
       orderReference: string | null;
+      orderProducten: string | null;
       createdAt: string;
     }>;
   } | null>(null);
@@ -476,6 +544,7 @@ export default function VoorraadbeheerPage() {
                 source?: string;
                 note?: string | null;
                 orderReference?: string | null;
+                orderProducten?: string | null;
                 createdAt?: string;
               }) => ({
                 id: String(m.id ?? ""),
@@ -490,6 +559,7 @@ export default function VoorraadbeheerPage() {
                 source: (m.source as InventorySource) || "handmatig",
                 note: m.note ?? null,
                 orderReference: m.orderReference ?? null,
+                orderProducten: m.orderProducten ?? null,
                 createdAt: String(m.createdAt ?? ""),
               })
             )
@@ -1873,9 +1943,22 @@ export default function VoorraadbeheerPage() {
                       key={`${group.orderReference ?? "geen-order"}-${idx}`}
                       className="rounded-xl border border-stone-200 p-4"
                     >
-                      <p className="text-sm font-semibold text-koopje-black">
-                        Order: {group.orderReference ?? "Handmatig / geen order"}
-                      </p>
+                      <div className="flex flex-wrap items-baseline justify-between gap-2">
+                        <p className="text-sm font-semibold text-koopje-black">
+                          {group.orderReference
+                            ? mutationCauseLabel({
+                                source: group.mutations[0]?.source ?? "handmatig",
+                                orderReference: group.orderReference,
+                                note: null,
+                              })
+                            : "Handmatig / geen order"}
+                        </p>
+                        <p className="text-xs text-stone-500">
+                          {group.firstMutationAt
+                            ? formatMutationWhen(group.firstMutationAt)
+                            : ""}
+                        </p>
+                      </div>
 
                       <div className="mt-3 grid gap-4 sm:grid-cols-2">
                         <div>
@@ -1901,6 +1984,11 @@ export default function VoorraadbeheerPage() {
                                 <span className="text-stone-400">
                                   ({m.stockBefore} → {m.stockAfter}, {sourceLabel(m.source)})
                                 </span>
+                                {m.createdAt ? (
+                                  <span className="block text-xs text-stone-400">
+                                    {formatMutationWhen(m.createdAt)}
+                                  </span>
+                                ) : null}
                                 {m.note && <span className="block text-xs text-stone-400">{m.note}</span>}
                               </li>
                             ))}
@@ -2133,28 +2221,49 @@ export default function VoorraadbeheerPage() {
                     </p>
                   ) : (
                     <ul className="mt-2 divide-y divide-stone-100 rounded-xl border border-stone-200">
-                      {stockDetail.recentMutations.map((m) => (
+                      {stockDetail.recentMutations.map((m) => {
+                        const cause = mutationCauseLabel(m);
+                        const noteExtra =
+                          m.note &&
+                          m.note.trim() &&
+                          !cause.toLowerCase().includes(m.note.trim().toLowerCase()) &&
+                          !(
+                            m.orderReference &&
+                            m.note.toLowerCase().includes(m.orderReference.toLowerCase())
+                          )
+                            ? m.note.trim()
+                            : null;
+                        return (
                         <li key={m.id} className="px-3 py-2.5 text-sm">
                           <div className="flex items-start justify-between gap-2">
                             <p className="font-medium text-koopje-black">
                               {mutationTypeLabel(m.mutationType)}{" "}
                               <span className="tabular-nums">{m.quantity}×</span>
+                              <span className="font-normal text-stone-500">
+                                {" "}
+                                ({m.stockBefore} → {m.stockAfter})
+                              </span>
                             </p>
-                            <span className="shrink-0 text-xs text-stone-400">
-                              {m.createdAt ? formatReservationWhen(m.createdAt) : "—"}
-                            </span>
                           </div>
-                          <p className="mt-0.5 text-xs text-stone-500">
-                            {m.stockBefore} → {m.stockAfter}
-                            {" · "}
-                            {sourceLabel(m.source)}
-                            {m.orderReference ? ` · ${m.orderReference}` : ""}
+                          <p className="mt-1 text-xs font-medium text-koopje-black">
+                            {cause}
                           </p>
-                          {m.note ? (
-                            <p className="mt-0.5 text-xs text-stone-400">{m.note}</p>
+                          <p className="mt-0.5 text-xs text-stone-500">
+                            {m.createdAt ? formatMutationWhen(m.createdAt) : "Tijdstip onbekend"}
+                          </p>
+                          {noteExtra ? (
+                            <p className="mt-0.5 text-xs text-stone-400">{noteExtra}</p>
+                          ) : null}
+                          {m.orderProducten ? (
+                            <p className="mt-0.5 whitespace-pre-wrap text-xs text-stone-400">
+                              Orderregels:{" "}
+                              {m.orderProducten.split("\n").slice(0, 4).join(" · ")}
+                              {m.orderProducten.split("\n").length > 4 ? "…" : ""}
+                            </p>
                           ) : null}
                         </li>
-                      ))}
+                        );
+                      })}
                     </ul>
                   )}
                 </div>

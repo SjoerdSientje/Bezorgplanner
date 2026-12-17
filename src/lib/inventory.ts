@@ -1797,6 +1797,7 @@ export type InventoryProductMutation = {
   source: InventorySource;
   note: string | null;
   orderReference: string | null;
+  orderProducten: string | null;
   createdAt: string;
 };
 
@@ -1819,7 +1820,7 @@ export async function getInventoryMutationsForProductLastDays(
   const { data: mutations, error } = await supabase
     .from("inventory_mutations")
     .select(
-      "id, mutation_type, quantity, stock_before, stock_after, source, note, order_reference, created_at"
+      "id, mutation_type, quantity, stock_before, stock_after, source, note, order_reference, order_producten, created_at"
     )
     .eq("owner_email", ownerEmail)
     .eq("product_id", id)
@@ -1842,6 +1843,7 @@ export async function getInventoryMutationsForProductLastDays(
     source: m.source,
     note: m.note,
     orderReference: m.order_reference,
+    orderProducten: m.order_producten,
     createdAt: m.created_at,
   }));
 }
