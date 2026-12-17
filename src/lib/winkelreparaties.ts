@@ -128,13 +128,15 @@ export async function listAfgerondeReparaties(
     .order("afgerond_at", { ascending: false, nullsFirst: false })
     .limit(Math.max(limit * 2, 400));
   if (error) throw new Error(error.message);
-  // Winkelafhaal met open conceptofferte hoort bij "Recente winkelafhaal",
-  // niet bij afgeronde reparaties — pas na Factureer & verstuur.
+  // Open winkelafhaal (nog niet gefactureerd/cash-afgerond) hoort bij
+  // "Winkelafhaal orders", niet bij afgeronde reparaties.
   const filtered = ((data ?? []) as Order[]).filter((o) => {
     const via = String(o.ophalen_afgehandeld_via ?? "");
+    if (via !== "winkelafhaal") return true;
+    if (o.afgerond_at == null) return false;
     const hasEstimate = Boolean(String(o.moneybird_estimate_id ?? "").trim());
     const hasInvoice = Boolean(String(o.moneybird_invoice_id ?? "").trim());
-    if (via === "winkelafhaal" && hasEstimate && !hasInvoice) return false;
+    if (hasEstimate && !hasInvoice) return false;
     return true;
   });
   return filtered.slice(0, limit);

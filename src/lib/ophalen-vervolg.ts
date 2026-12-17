@@ -16,6 +16,11 @@ import {
   reparatieLineItemsForInventoryDeduction,
 } from "@/lib/inventory";
 import {
+  clearReservationsForOrder,
+  commitInventoryForReparatieOrder,
+  reserveInventoryForReparatieOrder,
+} from "@/lib/inventory-reservations";
+import {
   buildReparatieLineItemsJson,
   buildReparatieProductenKolom,
   buildReparatieShopifyLineItems,
@@ -27,12 +32,11 @@ import {
   type ReparatieRegelInput,
 } from "@/lib/reparaties";
 import {
-  createReparatieEstimate,
-  moneybirdEstimateDisplayNumber,
   deleteReparatieEstimate,
   deleteReparatieSalesInvoice,
   fetchSalesInvoiceById,
   findSalesInvoiceByInvoiceNumberOrId,
+  isDraftMoneybirdInvoice,
   sendReparatieSalesInvoice,
   sendSalesInvoiceManually,
   upsertReparatieSalesInvoice,
@@ -564,42 +568,51 @@ export async function completeWinkelafhaalFromOphalen(
   const achtergrond =
     String(body.achtergrondverhaal ?? src.achtergrondverhaal ?? "").trim() || null;
 
-  const nowIso = new Date().toISOString();
   const bezorgdatum = new Date().toLocaleDateString("en-CA", {
     timeZone: "Europe/Amsterdam",
   });
 
   const contant = betaalwijze === "contant";
-  let estimateId: string | null = null;
-  let estimateNumber: string | null = null;
   const allowMoneybird = mayCreateMoneybirdInvoicesForOwner(ownerEmail);
+  const naam = String(src.naam ?? "").trim() || "Klant";
+  const email = String(src.email ?? "").trim().toLowerCase();
+  const telefoon = String(src.telefoon_nummer ?? "").trim();
+  const e164 = parsePhoneE164(telefoon);
+  const { first, last } = splitName(naam);
+  const orderNummer = String(src.order_nummer ?? src.id);
+  const invLines = reparatieLineItemsForInventoryDeduction(lineItems);
 
-  // Eventuele conceptfactuur van het aanmaken wissen — winkelafhaal hangt
-  // aan de conceptofferte tot "Factureer & verstuur".
-  if (allowMoneybird && src.moneybird_invoice_id) {
-    try {
-      await deleteReparatieSalesInvoice({
-        orderId: src.id,
-        invoiceId: String(src.moneybird_invoice_id),
-      });
-    } catch (err) {
-      console.warn(
-        "[ophalen-vervolg] conceptfactuur wissen bij winkelafhaal:",
-        err
-      );
+  let invoiceId: string | null = null;
+  const eigenRisicoPct = contant ? null : parseEigenRisicoPct(body);
+
+  if (contant) {
+    // Eventuele oude conceptfactuur weg — contant heeft geen MB-factuur.
+    if (allowMoneybird && src.moneybird_invoice_id) {
+      try {
+        await deleteReparatieSalesInvoice({
+          orderId: src.id,
+          invoiceId: String(src.moneybird_invoice_id),
+        });
+      } catch (err) {
+        console.warn(
+          "[ophalen-vervolg] conceptfactuur wissen bij contant winkelafhaal:",
+          err
+        );
+      }
     }
-  }
-
-  // Contant: wel producten/voorraad, geen Moneybird-offerte of factuur.
-  if (allowMoneybird && !contant) {
-    const naam = String(src.naam ?? "").trim() || "Klant";
-    const email = String(src.email ?? "").trim().toLowerCase();
-    const telefoon = String(src.telefoon_nummer ?? "").trim();
-    const e164 = parsePhoneE164(telefoon);
-    const { first, last } = splitName(naam);
-    const estimate = await createReparatieEstimate({
+  } else if (allowMoneybird) {
+    // Conceptfactuur (niet offerte) — onderdelen reserveren tot Factureer & verstuur.
+    const baseLines = lineItemsToInvoiceLines(lineItems);
+    const insured =
+      eigenRisicoPct != null && eigenRisicoPct > 0
+        ? withEigenRisicoLines(baseLines, totaal, eigenRisicoPct)
+        : null;
+    const inv = await upsertReparatieSalesInvoice({
       orderId: src.id,
-      orderNummer: String(src.order_nummer ?? src.id),
+      orderNummer,
+      existingInvoiceId: src.moneybird_invoice_id
+        ? String(src.moneybird_invoice_id)
+        : null,
       contact: {
         email: email || "onbekend@koopjefatbike.nl",
         firstname: first,
@@ -609,47 +622,53 @@ export async function completeWinkelafhaalFromOphalen(
         zipcode: "",
         city: "",
       },
-      lines: lineItemsToInvoiceLines(lineItems),
+      lines: insured?.mainLines ?? baseLines,
     });
-    estimateId = estimate?.id ? String(estimate.id) : null;
-    estimateNumber = moneybirdEstimateDisplayNumber(estimate);
-    if (!estimateId) {
-      throw new Error("Moneybird-conceptofferte aanmaken mislukt.");
+    invoiceId = inv?.id ? String(inv.id) : null;
+    if (!invoiceId) {
+      throw new Error("Moneybird-conceptfactuur aanmaken mislukt.");
     }
-    if (!estimateNumber) {
-      console.warn(
-        "[ophalen-vervolg] conceptofferte zonder zichtbaar nummer",
-        estimateId
+    try {
+      await reserveInventoryForReparatieOrder(
+        supabase,
+        ownerEmail,
+        src.id,
+        orderNummer,
+        invLines,
+        { customerName: naam, customerPhone: e164 || telefoon }
+      );
+    } catch (invErr) {
+      console.error(
+        "[ophalen-vervolg] inventory reserve winkelafhaal:",
+        invErr
       );
     }
   }
 
-  const eigenRisicoPct = contant ? null : parseEigenRisicoPct(body);
-
+  // afgerond_at pas bij Factureer/cash-afronden — tot die tijd in Winkelafhaal orders.
   const { data: updated, error } = await supabase
     .from("orders")
     .update({
       status: "bezorgd",
-      afgerond_at: nowIso,
+      afgerond_at: null,
       datum: bezorgdatum,
       model,
       producten,
       line_items_json: buildReparatieLineItemsJson(lineItems),
       bestelling_totaal_prijs: Math.round(totaal * 100) / 100,
-      te_betalen: contant ? 0 : Math.round(totaal * 100) / 100,
-      betaald: contant ? true : false,
+      te_betalen: Math.round(totaal * 100) / 100,
+      betaald: false,
       voorrij_bedrag: voorrijBedrag > 0 ? voorrijBedrag : null,
       reparatie_regels_json: stripVoorrijFromRegels(expanded),
       achtergrondverhaal: achtergrond,
-      ophalen_afgehandeld_via: contant ? "contant" : "winkelafhaal",
-      moneybird_estimate_id: estimateId,
-      moneybird_estimate_number: estimateNumber,
-      // Pas na Factureer & verstuur zetten — anders verdwijnt de order uit
-      // "Recente winkelafhaal" door een oude conceptfactuur van het aanmaken.
-      moneybird_invoice_id: null,
+      ophalen_afgehandeld_via: "winkelafhaal",
+      moneybird_estimate_id: null,
+      moneybird_estimate_number: null,
+      moneybird_invoice_id: invoiceId,
       reparatie_betaalwijze: betaalwijze,
       winkel_status: "klaar",
       eigen_risico_pct: eigenRisicoPct,
+      link_factuur: null,
     })
     .eq("id", src.id)
     .eq("owner_email", ownerEmail)
@@ -657,23 +676,9 @@ export async function completeWinkelafhaalFromOphalen(
     .single();
   if (error) throw new Error(error.message);
 
-  if (contant) {
-    try {
-      await deductInventoryForReparatieOrder(
-        supabase,
-        ownerEmail,
-        src.id,
-        String(src.order_nummer ?? src.id),
-        reparatieLineItemsForInventoryDeduction(lineItems)
-      );
-    } catch (invErr) {
-      console.error("[ophalen-vervolg] inventory deduct winkelafhaal contant:", invErr);
-    }
-  }
-
   return {
     order: updated,
-    estimateNumber,
+    invoiceId,
   };
 }
 
@@ -725,8 +730,6 @@ export async function completeContantFromWinkel(
   return { order: updated };
 }
 
-const WINKELAFHAAL_REVIEW_DAYS = 7;
-
 function parseStoredLineItems(raw: unknown): ShopifyLineItem[] {
   if (!raw) return [];
   try {
@@ -767,35 +770,40 @@ function parseStoredLineItems(raw: unknown): ShopifyLineItem[] {
   }
 }
 
-/** Winkelafhaal ≤7 dagen geleden, conceptofferte nog open (nog niet gefactureerd). */
+/**
+ * Open winkelafhaal-orders: nog niet gefactureerd/verstuurd of cash-afronding.
+ * (Geen 7-dagenlimiet.)
+ */
 export async function listRecenteWinkelafhaal(
   supabase: SupabaseClient,
   ownerEmail: string
 ) {
-  const since = new Date();
-  since.setDate(since.getDate() - WINKELAFHAAL_REVIEW_DAYS);
-  const sinceIso = since.toISOString();
-
   const { data, error } = await supabase
     .from("orders")
     .select(
-      "id, order_nummer, naam, email, telefoon_nummer, producten, model, afgerond_at, moneybird_estimate_id, moneybird_estimate_number, moneybird_invoice_id, bestelling_totaal_prijs, volledig_adres, type, eigen_risico_pct"
+      "id, order_nummer, naam, email, telefoon_nummer, producten, model, afgerond_at, moneybird_estimate_id, moneybird_estimate_number, moneybird_invoice_id, bestelling_totaal_prijs, volledig_adres, type, eigen_risico_pct, reparatie_betaalwijze, link_factuur, updated_at"
     )
     .eq("owner_email", ownerEmail)
     .eq("source", "reparatie")
     .in("type", ["reparatie_ophalen", "reparatie_winkel"])
     .eq("status", "bezorgd")
     .eq("ophalen_afgehandeld_via", "winkelafhaal")
-    .not("moneybird_estimate_id", "is", null)
-    .is("moneybird_invoice_id", null)
-    .gte("afgerond_at", sinceIso)
-    .order("afgerond_at", { ascending: false, nullsFirst: false });
+    .order("updated_at", { ascending: false, nullsFirst: false });
 
   if (error) throw new Error(error.message);
-  return data ?? [];
+
+  // Open = nog niet definitief afgerond:
+  // - nieuw: afgerond_at null
+  // - legacy offerte: estimate open, geen factuur
+  return (data ?? []).filter((row) => {
+    if (row.afgerond_at == null) return true;
+    const hasEstimate = Boolean(String(row.moneybird_estimate_id ?? "").trim());
+    const hasInvoice = Boolean(String(row.moneybird_invoice_id ?? "").trim());
+    return hasEstimate && !hasInvoice;
+  });
 }
 
-async function assertRecentWinkelafhaalOrder(
+async function assertOpenWinkelafhaalOrder(
   supabase: SupabaseClient,
   ownerEmail: string,
   orderId: string
@@ -819,57 +827,46 @@ async function assertRecentWinkelafhaalOrder(
     throw new Error("Order staat niet als winkelafhaal/bezorgd.");
   }
   if (String(data.ophalen_afgehandeld_via ?? "") !== "winkelafhaal") {
-    throw new Error("Geen recente winkelafhaal-order.");
+    throw new Error("Geen open winkelafhaal-order.");
   }
-  if (!String(data.moneybird_estimate_id ?? "").trim()) {
-    throw new Error("Geen open conceptofferte voor deze winkelafhaal.");
+  const hasEstimate = Boolean(String(data.moneybird_estimate_id ?? "").trim());
+  const hasInvoice = Boolean(String(data.moneybird_invoice_id ?? "").trim());
+  const open =
+    data.afgerond_at == null || (hasEstimate && !hasInvoice);
+  if (!open) {
+    throw new Error("Deze winkelafhaal is al afgerond.");
   }
-  if (data.moneybird_invoice_id) {
-    // Conceptfactuur van het aanmaken: wissen. Echt verzonden factuur: stoppen.
-    const invId = String(data.moneybird_invoice_id);
-    const full = await fetchSalesInvoiceById(invId);
-    const state = String(full?.state ?? "").toLowerCase();
-    if (full && state && state !== "draft") {
+  if (hasInvoice) {
+    const full = await fetchSalesInvoiceById(String(data.moneybird_invoice_id));
+    if (full && !isDraftMoneybirdInvoice(full)) {
       throw new Error("Deze order is al gefactureerd.");
     }
-    try {
-      await deleteReparatieSalesInvoice({
-        orderId: String(data.id),
-        invoiceId: invId,
-      });
-    } catch (err) {
-      console.warn("[ophalen-vervolg] oude conceptfactuur wissen:", err);
-    }
-    await supabase
-      .from("orders")
-      .update({ moneybird_invoice_id: null })
-      .eq("id", data.id)
-      .eq("owner_email", ownerEmail);
-    data.moneybird_invoice_id = null;
-  }
-  const afgerond = data.afgerond_at ? new Date(String(data.afgerond_at)) : null;
-  if (!afgerond || Number.isNaN(afgerond.getTime())) {
-    throw new Error("Afronddatum ontbreekt.");
-  }
-  const ageMs = Date.now() - afgerond.getTime();
-  if (ageMs > WINKELAFHAAL_REVIEW_DAYS * 24 * 60 * 60 * 1000) {
-    throw new Error(
-      `Deze winkelafhaal is ouder dan ${WINKELAFHAAL_REVIEW_DAYS} dagen — handel af in Moneybird.`
-    );
   }
   return data as SrcOrder;
 }
 
+/** @deprecated alias */
+async function assertRecentWinkelafhaalOrder(
+  supabase: SupabaseClient,
+  ownerEmail: string,
+  orderId: string
+): Promise<SrcOrder> {
+  return assertOpenWinkelafhaalOrder(supabase, ownerEmail, orderId);
+}
+
 /**
- * Conceptofferte → echte factuur + verzenden (zelfde pad als reparatie-factuur).
- * Conceptofferte wordt daarna verwijderd indien nog draft.
+ * Conceptfactuur verzenden (+ legacy: conceptofferte → factuur).
+ * Reserveringen worden afgeschreven.
  */
 export async function factureerWinkelafhaalEstimate(
   supabase: SupabaseClient,
   ownerEmail: string,
   orderId: string
 ) {
-  const order = await assertRecentWinkelafhaalOrder(supabase, ownerEmail, orderId);
+  const order = await assertOpenWinkelafhaalOrder(supabase, ownerEmail, orderId);
+  if (String(order.reparatie_betaalwijze ?? "") === "contant") {
+    throw new Error("Contante winkelafhaal: gebruik Cash betaling afronden.");
+  }
   if (!mayCreateMoneybirdInvoicesForOwner(ownerEmail)) {
     throw new Error("Moneybird-facturen niet beschikbaar voor dit account.");
   }
@@ -885,6 +882,7 @@ export async function factureerWinkelafhaalEstimate(
   const e164 = parsePhoneE164(telefoon);
   const { first, last } = splitName(naam);
   const adres = splitVolledigAdres(String(order.volledig_adres ?? ""));
+  const orderNummer = String(order.order_nummer ?? order.id);
 
   const contact = {
     email: email || "onbekend@koopjefatbike.nl",
@@ -909,7 +907,10 @@ export async function factureerWinkelafhaalEstimate(
 
   const inv = await upsertReparatieSalesInvoice({
     orderId: order.id,
-    orderNummer: String(order.order_nummer ?? order.id),
+    orderNummer,
+    existingInvoiceId: order.moneybird_invoice_id
+      ? String(order.moneybird_invoice_id)
+      : null,
     contact,
     lines: insured?.mainLines ?? baseLines,
   });
@@ -921,7 +922,7 @@ export async function factureerWinkelafhaalEstimate(
     sent = { sent: true };
     const erInv = await upsertReparatieSalesInvoice({
       orderId: `${order.id}__eigen_risico`,
-      orderNummer: `${String(order.order_nummer ?? order.id)}-ER`,
+      orderNummer: `${orderNummer}-ER`,
       contact,
       lines: insured.eigenRisicoLines,
     });
@@ -945,16 +946,28 @@ export async function factureerWinkelafhaalEstimate(
     }
   }
 
+  const invLines = reparatieLineItemsForInventoryDeduction(lineItems);
   try {
-    await deductInventoryForReparatieOrder(
+    await commitInventoryForReparatieOrder(
       supabase,
       ownerEmail,
       order.id,
-      String(order.order_nummer ?? order.id),
-      reparatieLineItemsForInventoryDeduction(lineItems)
+      orderNummer,
+      invLines
     );
   } catch (invErr) {
-    console.error("[ophalen-vervolg] inventory deduct bij factuur:", invErr);
+    console.error("[ophalen-vervolg] inventory commit bij factuur:", invErr);
+    try {
+      await deductInventoryForReparatieOrder(
+        supabase,
+        ownerEmail,
+        order.id,
+        orderNummer,
+        invLines
+      );
+    } catch (deductErr) {
+      console.error("[ophalen-vervolg] inventory deduct fallback:", deductErr);
+    }
   }
 
   try {
@@ -968,11 +981,15 @@ export async function factureerWinkelafhaalEstimate(
     console.warn("[ophalen-vervolg] estimate delete na factuur:", err);
   }
 
+  const nowIso = new Date().toISOString();
   const { data: updated, error } = await supabase
     .from("orders")
     .update({
       moneybird_invoice_id: inv.id,
+      moneybird_estimate_id: null,
+      moneybird_estimate_number: null,
       reparatie_betaalwijze: "factuur",
+      afgerond_at: nowIso,
     })
     .eq("id", order.id)
     .eq("owner_email", ownerEmail)
@@ -985,9 +1002,9 @@ export async function factureerWinkelafhaalEstimate(
       id: order.id,
       owner_email: ownerEmail,
       source: "reparatie",
-      type: "reparatie_ophalen",
+      type: String(order.type ?? "reparatie_winkel"),
       status: "bezorgd",
-      order_nummer: String(order.order_nummer ?? ""),
+      order_nummer: orderNummer,
       email,
       moneybird_invoice_id: inv.id,
       link_factuur: null,
@@ -997,7 +1014,6 @@ export async function factureerWinkelafhaalEstimate(
     console.warn("[ophalen-vervolg] factuur-pdf koppelen:", err);
   }
 
-  // Na verzenden heeft Moneybird pas een zichtbaar factuurnummer (invoice_id).
   const afterSend = (await fetchSalesInvoiceById(inv.id)) ?? inv;
   const invoiceNumber =
     String(afterSend.invoice_id ?? inv.invoice_id ?? "").trim() || null;
@@ -1010,6 +1026,65 @@ export async function factureerWinkelafhaalEstimate(
   };
 }
 
+/** Contante winkelafhaal: voorraad afschrijven en definitief afronden. */
+export async function afrondenCashWinkelafhaal(
+  supabase: SupabaseClient,
+  ownerEmail: string,
+  orderId: string
+) {
+  const order = await assertOpenWinkelafhaalOrder(supabase, ownerEmail, orderId);
+  if (String(order.reparatie_betaalwijze ?? "") !== "contant") {
+    throw new Error("Alleen voor contante winkelafhaal-orders.");
+  }
+
+  const lineItems = parseStoredLineItems(order.line_items_json);
+  const orderNummer = String(order.order_nummer ?? order.id);
+  if (lineItems.length > 0) {
+    try {
+      await deductInventoryForReparatieOrder(
+        supabase,
+        ownerEmail,
+        order.id,
+        orderNummer,
+        reparatieLineItemsForInventoryDeduction(lineItems)
+      );
+    } catch (invErr) {
+      console.error("[ophalen-vervolg] inventory deduct cash afronden:", invErr);
+      throw new Error(
+        invErr instanceof Error
+          ? `Voorraad afschrijven mislukt: ${invErr.message}`
+          : "Voorraad afschrijven mislukt."
+      );
+    }
+  }
+
+  const nowIso = new Date().toISOString();
+  const bezorgdatum = new Date().toLocaleDateString("en-CA", {
+    timeZone: "Europe/Amsterdam",
+  });
+  const { data: updated, error } = await supabase
+    .from("orders")
+    .update({
+      ophalen_afgehandeld_via: "contant",
+      reparatie_betaalwijze: "contant",
+      betaald: true,
+      te_betalen: 0,
+      afgerond_at: nowIso,
+      datum: bezorgdatum,
+      moneybird_invoice_id: null,
+      moneybird_estimate_id: null,
+      moneybird_estimate_number: null,
+      winkel_status: "klaar",
+    })
+    .eq("id", order.id)
+    .eq("owner_email", ownerEmail)
+    .select("*")
+    .single();
+  if (error) throw new Error(error.message);
+
+  return { order: updated };
+}
+
 /**
  * Winkelafhaal terugdraaien → weer in ophaal-wachtkamer (conceptofferte weg).
  * Daarna kan normaal "Fiets terugbrengen" gekozen worden.
@@ -1019,7 +1094,7 @@ export async function heropenWinkelafhaalNaarOphalen(
   ownerEmail: string,
   orderId: string
 ) {
-  const order = await assertRecentWinkelafhaalOrder(supabase, ownerEmail, orderId);
+  const order = await assertOpenWinkelafhaalOrder(supabase, ownerEmail, orderId);
 
   try {
     await deleteReparatieEstimate({
@@ -1030,6 +1105,25 @@ export async function heropenWinkelafhaalNaarOphalen(
     });
   } catch (err) {
     console.warn("[ophalen-vervolg] estimate delete bij heropenen:", err);
+  }
+
+  if (order.moneybird_invoice_id) {
+    try {
+      await deleteReparatieSalesInvoice({
+        orderId: order.id,
+        invoiceId: String(order.moneybird_invoice_id),
+      });
+    } catch (err) {
+      console.warn("[ophalen-vervolg] conceptfactuur delete bij heropenen:", err);
+    }
+  }
+
+  try {
+    await clearReservationsForOrder(supabase, ownerEmail, "reparatie", order.id, {
+      skipAlerts: true,
+    });
+  } catch (err) {
+    console.warn("[ophalen-vervolg] reserveringen wissen bij heropenen:", err);
   }
 
   const model = String(order.model ?? "").trim();
@@ -1056,11 +1150,13 @@ export async function heropenWinkelafhaalNaarOphalen(
       moneybird_estimate_id: null,
       moneybird_estimate_number: null,
       moneybird_invoice_id: null,
+      link_factuur: null,
       producten,
       line_items_json: buildReparatieLineItemsJson([]),
       reparatie_regels_json: [],
       bestelling_totaal_prijs: voorrijBedrag ?? 0,
       te_betalen: voorrijBedrag ?? 0,
+      betaald: false,
       reparatie_betaalwijze: "contant",
       winkel_status: "nieuw",
       winkel_wacht_reden: null,

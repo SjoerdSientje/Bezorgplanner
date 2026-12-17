@@ -86,7 +86,9 @@ type WinkelafhaalRecent = {
   naam: string | null;
   producten: string | null;
   moneybird_estimate_number: string | null;
+  moneybird_invoice_id?: string | null;
   bestelling_totaal_prijs: number | string | null;
+  reparatie_betaalwijze?: string | null;
 };
 
 type RegelMode = "standaard" | "custom" | "vrij";
@@ -1003,13 +1005,10 @@ function VervolgModal({
       if (!res.ok) {
         throw new Error(apiErrorMessage(data, res.status, "Afronden mislukt"));
       }
-      const nr = data.estimateNumber
-        ? ` Offertenummer: ${data.estimateNumber}.`
-        : "";
       onDone(
         betaalwijze === "contant"
-          ? "Winkelafhaal contant afgerond (geen factuur; voorraad afgeschreven)."
-          : `Conceptofferte aangemaakt${nr} Order staat bij Recente winkelafhaal — daar kun je later Factureer & verstuur gebruiken.`
+          ? "Contante winkelafhaal staat bij Winkelafhaal orders — rond daar af met Cash betaling afronden."
+          : "Conceptfactuur aangemaakt. Order staat bij Winkelafhaal orders — daar kun je later Factureer & verstuur gebruiken."
       );
     } catch (e) {
       setError(e instanceof Error ? e.message : "Afronden mislukt");
@@ -1149,7 +1148,7 @@ function VervolgModal({
 
           <section className="space-y-3">
             <h3 className="text-sm font-medium text-koopje-black">
-              {step === "winkelafhaal" ? "Offerte (concept)" : "Factuur (concept)"}
+              Factuur (concept)
             </h3>
             <div className="flex flex-wrap items-center gap-2">
               <select
@@ -1724,10 +1723,37 @@ function WinkelreparatiesPage() {
     }
   }
 
+  async function afrondenCashWinkelafhaal(id: string) {
+    if (
+      !window.confirm(
+        "Cash betaling afronden? Voorraad van de opgeslagen producten wordt afgeschreven."
+      )
+    ) {
+      return;
+    }
+    setBusyId(id);
+    setError(null);
+    setSuccessMsg(null);
+    try {
+      const res = await fetch(
+        `/api/reparaties/ophaal-orders/${id}/cash-afronden`,
+        { method: "POST" }
+      );
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || "Cash afronden mislukt");
+      setSuccessMsg("Cash betaling afgerond; voorraad afgeschreven.");
+      await load();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Cash afronden mislukt");
+    } finally {
+      setBusyId(null);
+    }
+  }
+
   async function heropenVoorTerugbrengen(id: string) {
     if (
       !window.confirm(
-        "Conceptofferte wissen en order terugzetten naar winkelreparaties? Daarna kun je de status op Klaar zetten en een vervolg kiezen."
+        "Conceptfactuur/offerte wissen en order terugzetten naar winkelreparaties? Daarna kun je de status op Klaar zetten en een vervolg kiezen."
       )
     ) {
       return;
@@ -1927,20 +1953,25 @@ function WinkelreparatiesPage() {
           <section className="mt-10 space-y-3">
             <div>
               <h2 className="text-base font-semibold text-koopje-black">
-                Recente winkelafhaal (7 dagen)
+                Winkelafhaal orders
               </h2>
               <p className="mt-1 text-sm text-koopje-black/55">
-                Conceptofferte open — factureer &amp; verstuur, of zet terug naar
-                winkelreparaties als de fiets toch moet worden teruggebracht.
+                Nog niet afgerond — factureer &amp; verstuur, cash afronden, of
+                zet terug naar winkelreparaties als de fiets toch moet worden
+                teruggebracht.
               </p>
             </div>
             {loading ? null : recent.length === 0 ? (
               <p className="text-sm text-koopje-black/45">
-                Geen openstaande winkelafhaal-offertes.
+                Geen openstaande winkelafhaal-orders.
               </p>
             ) : (
               <ul className="divide-y divide-koopje-black/10 rounded-xl border border-stone-200">
-                {recent.map((o) => (
+                {recent.map((o) => {
+                  const isContant =
+                    String(o.reparatie_betaalwijze ?? "").toLowerCase() ===
+                    "contant";
+                  return (
                   <li
                     key={o.id}
                     className="flex flex-col gap-3 px-4 py-3 sm:flex-row sm:items-start sm:justify-between"
@@ -1958,21 +1989,38 @@ function WinkelreparatiesPage() {
                         {o.producten || "—"}
                       </p>
                       <p className="mt-1 text-xs text-koopje-black/50">
-                        Offerte: {o.moneybird_estimate_number?.trim() || "—"}
+                        {isContant
+                          ? "Contant"
+                          : o.moneybird_estimate_number?.trim()
+                            ? `Offerte: ${o.moneybird_estimate_number.trim()}`
+                            : o.moneybird_invoice_id
+                              ? "Conceptfactuur open"
+                              : "Factuur"}
                         {asNumber(o.bestelling_totaal_prijs) != null
                           ? ` · ${formatKlantOrderPrijs(asNumber(o.bestelling_totaal_prijs))}`
                           : ""}
                       </p>
                     </div>
                     <div className="flex shrink-0 flex-wrap gap-2">
-                      <button
-                        type="button"
-                        disabled={busyId === o.id}
-                        onClick={() => void factureerWinkelafhaal(o.id)}
-                        className="rounded-lg bg-koopje-orange px-3 py-1.5 text-sm font-medium text-white hover:bg-koopje-orange/90 disabled:opacity-60"
-                      >
-                        {busyId === o.id ? "Bezig…" : "Factureer & verstuur"}
-                      </button>
+                      {isContant ? (
+                        <button
+                          type="button"
+                          disabled={busyId === o.id}
+                          onClick={() => void afrondenCashWinkelafhaal(o.id)}
+                          className="rounded-lg bg-koopje-orange px-3 py-1.5 text-sm font-medium text-white hover:bg-koopje-orange/90 disabled:opacity-60"
+                        >
+                          {busyId === o.id ? "Bezig…" : "Cash betaling afronden"}
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          disabled={busyId === o.id}
+                          onClick={() => void factureerWinkelafhaal(o.id)}
+                          className="rounded-lg bg-koopje-orange px-3 py-1.5 text-sm font-medium text-white hover:bg-koopje-orange/90 disabled:opacity-60"
+                        >
+                          {busyId === o.id ? "Bezig…" : "Factureer & verstuur"}
+                        </button>
+                      )}
                       <button
                         type="button"
                         disabled={busyId === o.id}
@@ -1983,7 +2031,8 @@ function WinkelreparatiesPage() {
                       </button>
                     </div>
                   </li>
-                ))}
+                  );
+                })}
               </ul>
             )}
           </section>
