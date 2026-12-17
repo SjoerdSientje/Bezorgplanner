@@ -31,7 +31,6 @@ import { splitVolledigAdres, type AdresVelden } from "@/lib/adres-fields";
 import { formatKlantOrderPrijs } from "@/lib/klant-orderhistorie-shared";
 import {
   applyDraftOnderdeelGarantie,
-  garantieGegevensLabel,
   orderHasGarantieClaim,
   orderHasVerzekeringClaim,
   parseGarantieStatus,
@@ -534,12 +533,23 @@ function GegevensDialog({
   const [garantieStatus, setGarantieStatus] = useState<GarantieStatus>(() =>
     parseGarantieStatus(order.klant_heeft_garantie)
   );
+  const [verzekering, setVerzekering] = useState<VerzekeringValues>(() =>
+    verzekeringFromOrder(order)
+  );
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const totaal = asNumber(order.bestelling_totaal_prijs) ?? 0;
 
   useEffect(() => {
     setGarantieStatus(parseGarantieStatus(order.klant_heeft_garantie));
-  }, [order.klant_heeft_garantie]);
+    setVerzekering(verzekeringFromOrder(order));
+  }, [
+    order.klant_heeft_garantie,
+    order.vergoeding_via_verzekering,
+    order.via_ons_verzekerd,
+    order.eigen_risico_pct,
+    order.eigen_risico_bedrag,
+  ]);
 
   async function save() {
     setSaving(true);
@@ -552,6 +562,7 @@ function GegevensDialog({
         volledig_adres: adres.trim() || null,
         model: model.trim() || null,
         klant_heeft_garantie: garantieStatus,
+        ...verzekeringToPatch(verzekering, totaal),
       });
       onClose();
     } catch (e) {
@@ -631,8 +642,19 @@ function GegevensDialog({
             onStatusChange={setGarantieStatus}
           />
           <p className="mt-2 text-xs text-koopje-black/45">
-            Per-regel garantie en verzekering pas je aan via de productenkolom.
+            Per productregel garantie zet je in de productenkolom.
           </p>
+        </div>
+        <div className="rounded-xl border border-koopje-black/10 bg-white p-3">
+          <p className="mb-2 text-sm font-medium text-koopje-black">
+            Vergoeding via verzekering
+          </p>
+          <VerzekeringFields
+            value={verzekering}
+            onChange={setVerzekering}
+            totaal={totaal}
+            compact
+          />
         </div>
         {error && <p className="text-sm text-red-600">{error}</p>}
         <button
@@ -2155,14 +2177,9 @@ function WinkelreparatiesPage() {
                           <button
                             type="button"
                             onClick={() => setGegevensOrder(order)}
-                            className="rounded-lg border border-stone-300 bg-white px-2.5 py-1 text-left text-sm text-koopje-black hover:border-koopje-orange"
+                            className="rounded-lg border border-stone-300 bg-white px-2.5 py-1 text-sm text-koopje-black hover:border-koopje-orange"
                           >
                             Gegevens
-                            <span className="mt-0.5 block text-[11px] font-normal text-koopje-black/50">
-                              {garantieGegevensLabel(
-                                parseGarantieStatus(order.klant_heeft_garantie)
-                              )}
-                            </span>
                           </button>
                         </td>
                         <td className="px-3 py-3">
@@ -2209,7 +2226,7 @@ function WinkelreparatiesPage() {
                               }}
                               className="rounded-lg border border-koopje-black/15 bg-white px-3 py-1.5 text-sm text-koopje-black hover:border-koopje-orange"
                             >
-                              Order heeft al een offerte
+                              Offerte toevoegen
                             </button>
                           </div>
                         </td>

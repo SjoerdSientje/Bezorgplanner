@@ -3,11 +3,6 @@
 import { useEffect, useMemo, useState } from "react";
 import GarantieFields from "@/components/GarantieFields";
 import ProductAutocomplete from "@/components/ProductAutocomplete";
-import VerzekeringFields, {
-  verzekeringFromOrder,
-  verzekeringToPatch,
-  type VerzekeringValues,
-} from "@/components/VerzekeringFields";
 import {
   applyDraftOnderdeelGarantie,
   parseGarantieStatus,
@@ -63,10 +58,6 @@ export type WinkelFactuurOrder = {
   moneybird_estimate_number?: string | null;
   bestelling_totaal_prijs?: number | string | null;
   klant_heeft_garantie?: string | null;
-  vergoeding_via_verzekering?: boolean | null;
-  via_ons_verzekerd?: boolean | null;
-  eigen_risico_pct?: number | string | null;
-  eigen_risico_bedrag?: number | string | null;
 };
 
 function mkKey() {
@@ -265,9 +256,6 @@ export default function WinkelReparatieFactuurModal({
   );
   const [arbeidGarantie, setArbeidGarantie] = useState(false);
   const [arbeidPrijsOrig, setArbeidPrijsOrig] = useState<string | null>(null);
-  const [verzekering, setVerzekering] = useState<VerzekeringValues>(() =>
-    verzekeringFromOrder(order)
-  );
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -616,7 +604,6 @@ export default function WinkelReparatieFactuurModal({
         regels: productenKolomTekst.trim() ? [] : stored,
       });
 
-      const verzekeringPatch = verzekeringToPatch(verzekering, totaal);
       const res = await fetch(`/api/reparaties/winkelreparaties/${order.id}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
@@ -630,7 +617,6 @@ export default function WinkelReparatieFactuurModal({
           moneybird_estimate_id: estimateId,
           moneybird_estimate_number: estimateNumber,
           klant_heeft_garantie: garantieStatus,
-          ...verzekeringPatch,
         }),
       });
       const data = await res.json().catch(() => ({}));
@@ -1038,21 +1024,6 @@ export default function WinkelReparatieFactuurModal({
               onToggleArbeid={
                 regels.length > 0 ? applyArbeidGarantie : undefined
               }
-              compact
-            />
-          </section>
-
-          <section className="space-y-2 rounded-xl border border-koopje-black/10 bg-stone-50/50 p-4">
-            <h3 className="text-sm font-medium text-koopje-black">
-              Verzekering
-            </h3>
-            <VerzekeringFields
-              value={verzekering}
-              onChange={(next) => {
-                setEditing(true);
-                setVerzekering(next);
-              }}
-              totaal={subtotaal}
               compact
             />
           </section>
