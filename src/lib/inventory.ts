@@ -2810,6 +2810,9 @@ export async function searchProductsForInventory(
     .order("title", { ascending: true })
     .limit(800);
 
+  // Rank alleen op zoekscore — geen voorkeur voor parts:/onderdelen.
+  // (Eerder kwamen parts: altijd bovenaan, waardoor fietsen e.d. uit de top
+  // verdwenen bij "Koppelen aan bestaande" in Nieuwe producten.)
   const matched = (localRows ?? [])
     .map((row) => {
       const hay = `${row.title} ${row.model_name ?? ""} ${row.color_name ?? ""} ${row.category ?? ""}`;
@@ -2818,9 +2821,6 @@ export async function searchProductsForInventory(
     })
     .filter((x) => x.score >= 0)
     .sort((a, b) => {
-      const aParts = String(a.row.group_key ?? "").startsWith("parts:") ? 0 : 1;
-      const bParts = String(b.row.group_key ?? "").startsWith("parts:") ? 0 : 1;
-      if (aParts !== bParts) return aParts - bParts;
       if (b.score !== a.score) return b.score - a.score;
       return String(a.row.title).localeCompare(String(b.row.title), "nl");
     });

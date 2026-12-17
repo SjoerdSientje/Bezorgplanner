@@ -19,10 +19,12 @@ import {
   parseStoredReparatieRegels,
   reparatieProductenKolomHead,
   standaardReparatieTotaalIncl,
+  stripReparatieProductenPrefix,
   stripVoorrijFromRegels,
   sumLineItemsIncl,
   type ReparatieOnderdeel,
   type ReparatieRegelInput,
+  type ReparatieSoort,
   type ReparatieStandaardItem,
 } from "@/lib/reparaties";
 
@@ -49,6 +51,7 @@ type DraftRegel = {
 
 export type WinkelFactuurOrder = {
   id: string;
+  type?: string | null;
   order_nummer?: string | null;
   naam?: string | null;
   model?: string | null;
@@ -59,6 +62,19 @@ export type WinkelFactuurOrder = {
   bestelling_totaal_prijs?: number | string | null;
   klant_heeft_garantie?: string | null;
 };
+
+function reparatieSoortFromOrder(type: string | null | undefined): ReparatieSoort {
+  const t = String(type ?? "").trim();
+  if (
+    t === "reparatie_ophalen" ||
+    t === "reparatie_deur" ||
+    t === "reparatie_terugbrengen" ||
+    t === "reparatie_winkel"
+  ) {
+    return t;
+  }
+  return "reparatie_winkel";
+}
 
 function mkKey() {
   return `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
@@ -243,12 +259,20 @@ export default function WinkelReparatieFactuurModal({
   onClose,
   onSaved,
 }: Props) {
+  const soort = reparatieSoortFromOrder(order.type);
   const [editing, setEditing] = useState(startEditing || startWithOfferte);
   const [regels, setRegels] = useState<DraftRegel[]>(() =>
     storedToDraft(order.reparatie_regels_json)
   );
   const [model, setModel] = useState(String(order.model ?? "").trim());
-  const [productenKolomTekst, setProductenKolomTekst] = useState("");
+  /** Rest van de opgeslagen productenkolom (zonder type/model-prefix). */
+  const [productenKolomTekst, setProductenKolomTekst] = useState(() =>
+    stripReparatieProductenPrefix(
+      order.producten,
+      reparatieSoortFromOrder(order.type),
+      order.model
+    )
+  );
   const [arbeidBedragStr, setArbeidBedragStr] = useState("");
   const [arbeidManual, setArbeidManual] = useState(false);
   const [garantieStatus, setGarantieStatus] = useState<GarantieStatus>(() =>
@@ -299,14 +323,11 @@ export default function WinkelReparatieFactuurModal({
     return producten + arbeidBedrag;
   }, [regels, arbeidBedrag]);
 
-  const productenHead = reparatieProductenKolomHead(
-    "reparatie_winkel",
-    model || "…"
-  );
+  const productenHead = reparatieProductenKolomHead(soort, model || "…");
   const defaultProductenKolom = useMemo(
     () =>
       buildReparatieProductenKolom({
-        soort: "reparatie_winkel",
+        soort,
         modelnaam: model,
         vrijeTekst: productenKolomTekst || null,
         regels: productenKolomTekst
@@ -319,7 +340,7 @@ export default function WinkelReparatieFactuurModal({
                 .join(" + "),
             })),
       }),
-    [model, productenKolomTekst, regels]
+    [soort, model, productenKolomTekst, regels]
   );
 
   function setArbeidBedrag(raw: string) {
@@ -598,7 +619,7 @@ export default function WinkelReparatieFactuurModal({
       const lineItems = buildReparatieShopifyLineItems(expanded);
       const totaal = sumLineItemsIncl(lineItems);
       const producten = buildReparatieProductenKolom({
-        soort: "reparatie_winkel",
+        soort,
         modelnaam: model.trim() || "Onbekend",
         vrijeTekst: productenKolomTekst.trim() || null,
         regels: productenKolomTekst.trim() ? [] : stored,
@@ -669,8 +690,8 @@ export default function WinkelReparatieFactuurModal({
             </p>
             <p className="whitespace-pre-wrap break-words text-sm text-koopje-black">
               {defaultProductenKolom ||
-                order.producten ||
-                `${productenHead}`}
+                String(order.producten ?? "").trim() ||
+                productenHead}
             </p>
             {editing ? (
               <label className="block text-sm text-koopje-black/70">
