@@ -5,6 +5,10 @@ import type {
   IncomingDeliveryItemRow,
   IncomingDeliveryRow,
 } from "@/app/api/inventory/incoming-deliveries/route";
+import {
+  itemIsFullyReceived,
+  itemRemainingQty,
+} from "@/lib/incoming-deliveries";
 import { matchesSearchQuery } from "@/lib/search-match";
 
 type Props = {
@@ -93,6 +97,8 @@ export default function IncomingDeliveriesModal({ open, onClose, onStockChanged 
   const [listFilter, setListFilter] = useState("");
   const [saving, setSaving] = useState(false);
   const [busyId, setBusyId] = useState<string | null>(null);
+  /** Per item_id: hoeveelheid om af te strepen. */
+  const [partialQty, setPartialQty] = useState<Record<string, string>>({});
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -290,13 +296,64 @@ export default function IncomingDeliveriesModal({ open, onClose, onStockChanged 
       if (!res.ok) throw new Error(data?.error ?? "Actie mislukt");
       setMessage(
         action === "receive"
-          ? "Levering ontvangen — voorraad bijgewerkt."
+          ? "Levering volledig ontvangen — voorraad bijgewerkt."
           : "Levering geannuleerd."
       );
       await load();
       onStockChanged?.();
     } catch (e) {
       setError(e instanceof Error ? e.message : "Actie mislukt");
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const receivePartialItem = async (
+    deliveryId: string,
+    item: IncomingDeliveryItemRow
+  ) => {
+    const remaining = itemRemainingQty(item);
+    if (remaining <= 0) return;
+    const raw = partialQty[item.id];
+    const parsed =
+      raw != null && String(raw).trim() !== ""
+        ? Math.floor(Number(String(raw).replace(",", ".")))
+        : remaining;
+    if (!Number.isFinite(parsed) || parsed <= 0) {
+      setError("Vul een geldig aantal in om af te strepen.");
+      return;
+    }
+    const qty = Math.min(parsed, remaining);
+    setBusyId(`${deliveryId}:${item.id}`);
+    setError(null);
+    setMessage(null);
+    try {
+      const res = await fetch("/api/inventory/incoming-deliveries", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          id: deliveryId,
+          action: "receive_partial",
+          receipts: [{ item_id: item.id, quantity: qty }],
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data?.error ?? "Afstrepen mislukt");
+      setPartialQty((prev) => {
+        const next = { ...prev };
+        delete next[item.id];
+        return next;
+      });
+      const fully = Boolean(data?.delivery?.status === "received");
+      setMessage(
+        fully
+          ? "Laatste aantallen afgestreept — levering ontvangen."
+          : `${qty}× afgestreept — voorraad bijgewerkt.`
+      );
+      await load();
+      onStockChanged?.();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Afstrepen mislukt");
     } finally {
       setBusyId(null);
     }
@@ -320,7 +377,8 @@ export default function IncomingDeliveriesModal({ open, onClose, onStockChanged 
               Inkomende leveringen
             </h2>
             <p className="text-xs text-stone-500 sm:text-sm">
-              Track &amp; trace, verwachte levertijd en voorraadregels die onderweg zijn.
+              Track &amp; trace onderweg. Streep per product af bij deels
+              aankomen, of markeer alles in één keer als ontvangen.
             </p>
           </div>
           <button
@@ -585,15 +643,83 @@ export default function IncomingDeliveriesModal({ open, onClose, onStockChanged 
                       </p>
                     )}
                     {(row.items?.length ?? 0) > 0 && (
-                      <ul className="mt-2 space-y-0.5 text-sm text-stone-700">
-                        {row.items!.map((item) => (
-                          <li key={item.id}>
-                            {item.quantity}× {itemLabel(item)}
-                            {item.is_free_text ? (
-                              <span className="text-xs text-stone-400"> (vrij)</span>
-                            ) : null}
-                          </li>
-                        ))}
+                      <ul className="mt-2 space-y-2">
+                        {row.items!.map((item) => {
+                          const receivedQty = Math.max(
+                            0,
+                            Math.floor(Number(item.quantity_received) || 0)
+                          );
+                          const remaining = itemRemainingQty(item);
+                          const done = itemIsFullyReceived(item);
+                          const busy =
+                            busyId === row.id ||
+                            busyId === `${row.id}:${item.id}`;
+                          return (
+                            <li
+                              key={item.id}
+                              className="rounded-lg border border-stone-100 bg-stone-50/70 px-2.5 py-2"
+                            >
+                              <div className="flex flex-wrap items-baseline justify-between gap-2 text-sm text-stone-700">
+                                <span>
+                                  <span className="font-medium tabular-nums">
+                                    {receivedQty}/{item.quantity}
+                                  </span>
+                                  {" × "}
+                                  {itemLabel(item)}
+                                  {item.is_free_text ? (
+                                    <span className="text-xs text-stone-400">
+                                      {" "}
+                                      (vrij)
+                                    </span>
+                                  ) : null}
+                                </span>
+                                {done ? (
+                                  <span className="text-xs font-medium text-emerald-700">
+                                    Volledig
+                                  </span>
+                                ) : (
+                                  <span className="text-xs text-stone-500">
+                                    Nog {remaining} open
+                                  </span>
+                                )}
+                              </div>
+                              {!done && (
+                                <div className="mt-2 flex flex-wrap items-center gap-2">
+                                  <label className="flex items-center gap-1.5 text-xs text-stone-600">
+                                    Afstrepen
+                                    <input
+                                      type="number"
+                                      min={1}
+                                      max={remaining}
+                                      inputMode="numeric"
+                                      value={partialQty[item.id] ?? ""}
+                                      placeholder={String(remaining)}
+                                      onChange={(e) =>
+                                        setPartialQty((prev) => ({
+                                          ...prev,
+                                          [item.id]: e.target.value,
+                                        }))
+                                      }
+                                      className="w-16 rounded-md border border-stone-300 bg-white px-2 py-1 text-sm tabular-nums focus:border-koopje-orange focus:outline-none"
+                                    />
+                                  </label>
+                                  <button
+                                    type="button"
+                                    disabled={busy}
+                                    onClick={() =>
+                                      void receivePartialItem(row.id, item)
+                                    }
+                                    className="rounded-lg border border-koopje-orange/40 bg-orange-50 px-2.5 py-1.5 text-xs font-medium text-koopje-black hover:bg-orange-100 disabled:opacity-50"
+                                  >
+                                    {busyId === `${row.id}:${item.id}`
+                                      ? "Bezig…"
+                                      : "Afstrepen"}
+                                  </button>
+                                </div>
+                              )}
+                            </li>
+                          );
+                        })}
                       </ul>
                     )}
                     <p className="mt-1 text-xs text-stone-400">
@@ -602,11 +728,21 @@ export default function IncomingDeliveriesModal({ open, onClose, onStockChanged 
                     <div className="mt-3 flex flex-wrap gap-2">
                       <button
                         type="button"
-                        onClick={() => patchAction(row.id, "receive")}
-                        disabled={busyId === row.id}
+                        onClick={() => {
+                          if (
+                            typeof window !== "undefined" &&
+                            !window.confirm(
+                              "Hele levering als volledig ontvangen markeren? Resterende aantallen gaan naar de voorraad."
+                            )
+                          ) {
+                            return;
+                          }
+                          void patchAction(row.id, "receive");
+                        }}
+                        disabled={busyId === row.id || busyId?.startsWith(`${row.id}:`)}
                         className="rounded-lg border border-emerald-300 bg-emerald-50 px-3 py-2 text-sm font-medium text-emerald-800 hover:bg-emerald-100 disabled:opacity-50"
                       >
-                        {busyId === row.id ? "Bezig…" : "Levering ontvangen"}
+                        {busyId === row.id ? "Bezig…" : "Alles ontvangen"}
                       </button>
                       <button
                         type="button"
@@ -619,7 +755,7 @@ export default function IncomingDeliveriesModal({ open, onClose, onStockChanged 
                           }
                           void patchAction(row.id, "cancel");
                         }}
-                        disabled={busyId === row.id}
+                        disabled={busyId === row.id || busyId?.startsWith(`${row.id}:`)}
                         className="rounded-lg border border-stone-300 bg-white px-3 py-2 text-sm font-medium text-stone-700 hover:bg-stone-50 disabled:opacity-50"
                       >
                         Annuleren
@@ -667,11 +803,17 @@ export default function IncomingDeliveriesModal({ open, onClose, onStockChanged 
                     )}
                     {(row.items?.length ?? 0) > 0 && (
                       <ul className="mt-1 space-y-0.5 text-sm text-stone-600">
-                        {row.items!.map((item) => (
-                          <li key={item.id}>
-                            {item.quantity}× {itemLabel(item)}
-                          </li>
-                        ))}
+                        {row.items!.map((item) => {
+                          const receivedQty = Math.max(
+                            0,
+                            Math.floor(Number(item.quantity_received) || 0)
+                          );
+                          return (
+                            <li key={item.id}>
+                              {receivedQty}/{item.quantity}× {itemLabel(item)}
+                            </li>
+                          );
+                        })}
                       </ul>
                     )}
                     <p className="mt-1 text-xs text-stone-400">

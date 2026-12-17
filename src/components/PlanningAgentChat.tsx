@@ -320,9 +320,9 @@ export default function PlanningAgentChat() {
                   <div className="flex flex-col items-center gap-3 py-8 text-center">
                     <SientjeAvatar className="opacity-90" />
                     <p className="text-sm text-koopje-black/70">
-                      Hoi! Ik ben Sientje. Vraag me hoe de app werkt, wat
-                      Moneybird/Shopify doen, of laat me tijdsloten zetten /
-                      een factuur aanmaken of versturen (na jouw bevestiging).
+                      Hoi! Ik ben Sientje — oranje haar, groot hoofd, top in de
+                      app. Vraag me hoe alles werkt, of laat me tijdsloten zetten
+                      / een factuur aanmaken of versturen (na jouw bevestiging).
                     </p>
                   </div>
                 )}

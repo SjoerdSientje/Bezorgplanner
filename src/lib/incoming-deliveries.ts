@@ -12,10 +12,32 @@ export type IncomingDeliveryItemRow = {
   product_id: string | null;
   product_title: string | null;
   quantity: number;
+  /** Al afgestreept / voorraad bijgeboekt. */
+  quantity_received: number;
   is_free_text: boolean;
   free_text: string | null;
   created_at: string;
 };
+
+export type IncomingReceiveReceipt = {
+  itemId: string;
+  quantity: number;
+};
+
+export function itemRemainingQty(item: IncomingDeliveryItemRow): number {
+  const ordered = Math.max(0, Math.floor(Number(item.quantity) || 0));
+  const received = Math.max(0, Math.floor(Number(item.quantity_received) || 0));
+  return Math.max(0, ordered - received);
+}
+
+export function itemIsFullyReceived(item: IncomingDeliveryItemRow): boolean {
+  return itemRemainingQty(item) <= 0;
+}
+
+export function deliveryAllItemsReceived(items: IncomingDeliveryItemRow[]): boolean {
+  if (items.length === 0) return false;
+  return items.every(itemIsFullyReceived);
+}
 
 export type IncomingDeliveryRow = {
   id: string;
@@ -264,34 +286,124 @@ export async function clearIncomingNotesFromProducts(
   }
 }
 
-export async function receiveIncomingDelivery(
+/**
+ * Deels of volledig afstrepen van productregels.
+ * Verhoogt voorraad met het afgestreepte aantal. Opmerking/T&T verdwijnt
+ * pas als alle regels van dat product op deze levering volledig zijn.
+ * Levering → received pas als élke regel (incl. vrije tekst) klaar is.
+ */
+export async function receiveIncomingDeliveryPartial(
   supabase: SupabaseClient,
   params: {
     ownerEmail: string;
     delivery: IncomingDeliveryRow;
     items: IncomingDeliveryItemRow[];
+    receipts: IncomingReceiveReceipt[];
   }
-): Promise<{ ok: true } | { ok: false; error: string }> {
-  const productItems = params.items.filter((i) => !i.is_free_text && i.product_id);
-  const productIds = productItems.map((i) => String(i.product_id));
-  const bikeRestocks: Array<{ productTitle: string; quantityAdded: number }> = [];
+): Promise<
+  | { ok: true; items: IncomingDeliveryItemRow[]; fullyReceived: boolean }
+  | { ok: false; error: string }
+> {
+  if (params.delivery.status !== "pending") {
+    return { ok: false, error: "Levering is niet meer onderweg." };
+  }
 
-  for (const item of productItems) {
-    const result = await applyInventoryMutation(supabase, {
-      ownerEmail: params.ownerEmail,
-      productId: String(item.product_id),
-      mutationType: "inkomend",
-      quantity: item.quantity,
-      source: "handmatig",
-      note: `Inkomende levering ontvangen`,
-      orderReference: params.delivery.id,
-      skipBikeRestockAlert: true,
-    });
-    if (!result.ok) {
-      return { ok: false, error: result.error };
+  const byId = new Map(params.items.map((i) => [i.id, { ...i }]));
+  const bikeRestocks: Array<{ productTitle: string; quantityAdded: number }> = [];
+  let appliedAny = false;
+
+  for (const receipt of params.receipts) {
+    const itemId = String(receipt.itemId ?? "").trim();
+    const want = Math.floor(Number(receipt.quantity));
+    if (!itemId || !Number.isFinite(want) || want <= 0) continue;
+
+    const item = byId.get(itemId);
+    if (!item || item.delivery_id !== params.delivery.id) {
+      return { ok: false, error: "Onbekende leveringsregel." };
     }
-    if (result.bikeRestock) {
-      bikeRestocks.push(result.bikeRestock);
+
+    const remaining = itemRemainingQty(item);
+    const qty = Math.min(want, remaining);
+    if (qty <= 0) continue;
+
+    if (!item.is_free_text && item.product_id) {
+      const result = await applyInventoryMutation(supabase, {
+        ownerEmail: params.ownerEmail,
+        productId: String(item.product_id),
+        mutationType: "inkomend",
+        quantity: qty,
+        source: "handmatig",
+        note:
+          (Math.floor(Number(item.quantity_received) || 0) + qty < item.quantity
+            ? `Inkomende levering deels ontvangen (${qty})`
+            : `Inkomende levering ontvangen`),
+        orderReference: params.delivery.id,
+        skipBikeRestockAlert: true,
+      });
+      if (!result.ok) {
+        return { ok: false, error: result.error };
+      }
+      if (result.bikeRestock) {
+        bikeRestocks.push(result.bikeRestock);
+      }
+    }
+
+    const nextReceived = Math.min(
+      item.quantity,
+      (Math.floor(Number(item.quantity_received) || 0) + qty)
+    );
+    const { data: updatedRow, error: updErr } = await supabase
+      .from("incoming_delivery_items")
+      .update({ quantity_received: nextReceived })
+      .eq("id", item.id)
+      .eq("delivery_id", params.delivery.id)
+      .eq("owner_email", params.ownerEmail)
+      .select("*")
+      .single();
+
+    if (updErr) {
+      return { ok: false, error: updErr.message };
+    }
+
+    const refreshed = updatedRow as IncomingDeliveryItemRow;
+    byId.set(item.id, refreshed);
+    appliedAny = true;
+  }
+
+  if (!appliedAny) {
+    return { ok: false, error: "Geen openstaand aantal om af te strepen." };
+  }
+
+  const nextItems = Array.from(byId.values());
+
+  // Opmerking wissen per product zodra élke regel van dat product klaar is.
+  const productIdsToMaybeClear = new Set<string>();
+  for (const item of nextItems) {
+    if (!item.is_free_text && item.product_id && itemIsFullyReceived(item)) {
+      productIdsToMaybeClear.add(String(item.product_id));
+    }
+  }
+  const clearIds = Array.from(productIdsToMaybeClear).filter((pid) =>
+    nextItems
+      .filter((i) => !i.is_free_text && String(i.product_id) === pid)
+      .every(itemIsFullyReceived)
+  );
+
+  if (clearIds.length > 0) {
+    try {
+      await clearIncomingNotesFromProducts(supabase, {
+        ownerEmail: params.ownerEmail,
+        deliveryId: params.delivery.id,
+        trackUrl: params.delivery.track_trace_url,
+        expectedDelivery: params.delivery.expected_delivery,
+        leverancier: params.delivery.leverancier,
+        productIds: clearIds,
+      });
+    } catch (e) {
+      return {
+        ok: false,
+        error: e instanceof Error ? e.message : "Opmerkingen opschonen mislukt.",
+      };
     }
   }
 
@@ -309,31 +421,58 @@ export async function receiveIncomingDelivery(
     }
   }
 
-  try {
-    await clearIncomingNotesFromProducts(supabase, {
-      ownerEmail: params.ownerEmail,
-      deliveryId: params.delivery.id,
-      trackUrl: params.delivery.track_trace_url,
-      expectedDelivery: params.delivery.expected_delivery,
-      leverancier: params.delivery.leverancier,
-      productIds,
-    });
-  } catch (e) {
-    return {
-      ok: false,
-      error: e instanceof Error ? e.message : "Opmerkingen opschonen mislukt.",
-    };
+  const fullyReceived = deliveryAllItemsReceived(nextItems);
+  if (fullyReceived) {
+    const receivedAt = new Date().toISOString();
+    const { error } = await supabase
+      .from("incoming_deliveries")
+      .update({ status: "received", received_at: receivedAt })
+      .eq("id", params.delivery.id)
+      .eq("owner_email", params.ownerEmail)
+      .eq("status", "pending");
+    if (error) return { ok: false, error: error.message };
   }
 
-  const receivedAt = new Date().toISOString();
-  const { error } = await supabase
-    .from("incoming_deliveries")
-    .update({ status: "received", received_at: receivedAt })
-    .eq("id", params.delivery.id)
-    .eq("owner_email", params.ownerEmail)
-    .eq("status", "pending");
+  return { ok: true, items: nextItems, fullyReceived };
+}
 
-  if (error) return { ok: false, error: error.message };
+/** Hele levering in één keer afronden (resterende aantallen). */
+export async function receiveIncomingDelivery(
+  supabase: SupabaseClient,
+  params: {
+    ownerEmail: string;
+    delivery: IncomingDeliveryRow;
+    items: IncomingDeliveryItemRow[];
+  }
+): Promise<{ ok: true } | { ok: false; error: string }> {
+  const receipts: IncomingReceiveReceipt[] = params.items
+    .map((item) => ({
+      itemId: item.id,
+      quantity: itemRemainingQty(item),
+    }))
+    .filter((r) => r.quantity > 0);
+
+  if (receipts.length === 0) {
+    // Alles al afgestreept → alsnog op received zetten.
+    if (deliveryAllItemsReceived(params.items)) {
+      const receivedAt = new Date().toISOString();
+      const { error } = await supabase
+        .from("incoming_deliveries")
+        .update({ status: "received", received_at: receivedAt })
+        .eq("id", params.delivery.id)
+        .eq("owner_email", params.ownerEmail)
+        .eq("status", "pending");
+      if (error) return { ok: false, error: error.message };
+      return { ok: true };
+    }
+    return { ok: false, error: "Geen openstaande aantallen om te ontvangen." };
+  }
+
+  const result = await receiveIncomingDeliveryPartial(supabase, {
+    ...params,
+    receipts,
+  });
+  if (!result.ok) return result;
   return { ok: true };
 }
 

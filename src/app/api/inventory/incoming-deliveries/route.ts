@@ -5,11 +5,13 @@ import {
   isValidTrackUrl,
   parseIncomingItemInputs,
   receiveIncomingDelivery,
+  receiveIncomingDeliveryPartial,
   uploadIncomingAttachment,
   applyIncomingNotesToProducts,
   type IncomingDeliveryItemInput,
   type IncomingDeliveryItemRow,
   type IncomingDeliveryRow,
+  type IncomingReceiveReceipt,
 } from "@/lib/incoming-deliveries";
 import { createServerSupabaseClient } from "@/lib/supabase";
 
@@ -37,7 +39,13 @@ async function loadItemsForDeliveries(
 
   for (const row of (data ?? []) as IncomingDeliveryItemRow[]) {
     const list = map.get(row.delivery_id) ?? [];
-    list.push(row);
+    list.push({
+      ...row,
+      quantity_received: Math.max(
+        0,
+        Math.floor(Number(row.quantity_received) || 0)
+      ),
+    });
     map.set(row.delivery_id, list);
   }
   return map;
@@ -318,7 +326,7 @@ export async function POST(request: NextRequest) {
   }
 }
 
-/** body: { id, action: "receive" | "cancel" } */
+/** body: { id, action: "receive" | "receive_partial" | "cancel", receipts? } */
 export async function PATCH(request: NextRequest) {
   try {
     requireAccountEmail(request);
@@ -329,9 +337,16 @@ export async function PATCH(request: NextRequest) {
     if (!id) {
       return NextResponse.json({ error: "Ontbrekende id." }, { status: 400 });
     }
-    if (action !== "receive" && action !== "cancel") {
+    if (
+      action !== "receive" &&
+      action !== "receive_partial" &&
+      action !== "cancel"
+    ) {
       return NextResponse.json(
-        { error: 'Ongeldige action (verwacht "receive" of "cancel").' },
+        {
+          error:
+            'Ongeldige action (verwacht "receive", "receive_partial" of "cancel").',
+        },
         { status: 400 }
       );
     }
@@ -366,23 +381,64 @@ export async function PATCH(request: NextRequest) {
     }
 
     const deliveryRow = delivery as IncomingDeliveryRow;
-    const itemRows = (items ?? []) as IncomingDeliveryItemRow[];
+    const itemRows = ((items ?? []) as IncomingDeliveryItemRow[]).map((i) => ({
+      ...i,
+      quantity_received: Math.max(0, Math.floor(Number(i.quantity_received) || 0)),
+    }));
 
-    const result =
-      action === "cancel"
-        ? await cancelIncomingDelivery(supabase, {
-            ownerEmail,
-            delivery: deliveryRow,
-            items: itemRows,
-          })
-        : await receiveIncomingDelivery(supabase, {
-            ownerEmail,
-            delivery: deliveryRow,
-            items: itemRows,
-          });
+    let nextItems = itemRows;
 
-    if (!result.ok) {
-      return NextResponse.json({ error: result.error }, { status: 400 });
+    if (action === "cancel") {
+      const result = await cancelIncomingDelivery(supabase, {
+        ownerEmail,
+        delivery: deliveryRow,
+        items: itemRows,
+      });
+      if (!result.ok) {
+        return NextResponse.json({ error: result.error }, { status: 400 });
+      }
+    } else if (action === "receive_partial") {
+      const rawReceipts = Array.isArray(body.receipts) ? body.receipts : [];
+      const receipts: IncomingReceiveReceipt[] = [];
+      for (const row of rawReceipts) {
+        if (!row || typeof row !== "object") continue;
+        const r = row as Record<string, unknown>;
+        const itemId = String(r.item_id ?? r.itemId ?? "").trim();
+        const quantity = Math.floor(Number(r.quantity));
+        if (!itemId || !Number.isFinite(quantity) || quantity <= 0) continue;
+        receipts.push({ itemId, quantity });
+      }
+      if (receipts.length === 0) {
+        return NextResponse.json(
+          { error: "Geef minstens één productregel met aantal op." },
+          { status: 400 }
+        );
+      }
+      const result = await receiveIncomingDeliveryPartial(supabase, {
+        ownerEmail,
+        delivery: deliveryRow,
+        items: itemRows,
+        receipts,
+      });
+      if (!result.ok) {
+        return NextResponse.json({ error: result.error }, { status: 400 });
+      }
+      nextItems = result.items;
+    } else {
+      const result = await receiveIncomingDelivery(supabase, {
+        ownerEmail,
+        delivery: deliveryRow,
+        items: itemRows,
+      });
+      if (!result.ok) {
+        return NextResponse.json({ error: result.error }, { status: 400 });
+      }
+      const { data: refreshedItems } = await supabase
+        .from("incoming_delivery_items")
+        .select("*")
+        .eq("delivery_id", id)
+        .eq("owner_email", ownerEmail);
+      nextItems = (refreshedItems ?? itemRows) as IncomingDeliveryItemRow[];
     }
 
     const { data: updated } = await supabase
@@ -393,7 +449,10 @@ export async function PATCH(request: NextRequest) {
 
     return NextResponse.json({
       ok: true,
-      delivery: { ...(updated as IncomingDeliveryRow), items: itemRows },
+      delivery: {
+        ...(updated as IncomingDeliveryRow),
+        items: nextItems,
+      },
     });
   } catch (e) {
     return NextResponse.json(
