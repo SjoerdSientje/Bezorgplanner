@@ -71,11 +71,39 @@ const KLEUR_ROW: Record<string, string> = {
   paars: "bg-purple-50",
 };
 
-const KLEUR_LABEL: Record<string, string> = {
+/** Korte kleurnaam. */
+const KLEUR_NAAM: Record<string, string> = {
   groen: "Groen",
   oranje: "Oranje",
   blauw: "Blauw",
   paars: "Paars",
+};
+
+/** Betekenis per markering (zichtbaar in de picker). */
+const KLEUR_BETEKENIS: Record<string, string> = {
+  groen: "Klaar",
+  oranje: "Bezig",
+  blauw: "Aanwezig in reserveringenkamer",
+  paars: "Klaar in reserveringenkamer",
+};
+
+/** Kleuren met planningopmerking-popup + wolkje naast naam. */
+const KLEUREN_MET_OPMERKING = new Set<Exclude<PlanningKleur, null>>([
+  "oranje",
+  "blauw",
+  "paars",
+]);
+
+const KLEUR_ACCENT: Record<string, string> = {
+  oranje: "text-orange-400 hover:text-orange-600",
+  blauw: "text-sky-400 hover:text-sky-600",
+  paars: "text-purple-400 hover:text-purple-600",
+};
+
+const KLEUR_NAAM_TEXT: Record<string, string> = {
+  oranje: "font-medium text-orange-700",
+  blauw: "font-medium text-sky-700",
+  paars: "font-medium text-purple-700",
 };
 
 function normalizePlanningKleur(raw: unknown): PlanningKleur {
@@ -105,9 +133,9 @@ function KleurPicker({
     const btn = btnRef.current;
     if (!btn) return;
     const rect = btn.getBoundingClientRect();
-    // Open naar rechts onder het bolletje, zodat groen/oranje niet
+    // Open naar rechts onder het bolletje, zodat kleuren niet
     // achter de tabel-overflow verdwijnen.
-    const approxWidth = 168;
+    const approxWidth = 280;
     const left = Math.min(
       Math.max(8, rect.left),
       window.innerWidth - approxWidth - 8
@@ -134,6 +162,10 @@ function KleurPicker({
     };
   }, [open, updateMenuPos]);
 
+  const currentLabel = kleur
+    ? `${KLEUR_NAAM[kleur]} — ${KLEUR_BETEKENIS[kleur]}`
+    : "Wit — Nieuw";
+
   return (
     <div ref={wrapRef} className="relative inline-flex justify-center">
       <button
@@ -146,7 +178,8 @@ function KleurPicker({
             return next;
           });
         }}
-        title={kleur ? KLEUR_LABEL[kleur] : "Kleur kiezen"}
+        title={currentLabel}
+        aria-label={currentLabel}
         aria-haspopup="listbox"
         aria-expanded={open}
         className={`h-5 w-5 rounded-full border-2 transition hover:scale-110 ${
@@ -159,45 +192,61 @@ function KleurPicker({
         <div
           ref={menuRef}
           role="listbox"
-          className="fixed z-[80] rounded-xl border border-stone-200 bg-white p-2 shadow-lg"
+          className="fixed z-[80] w-[17.5rem] rounded-xl border border-stone-200 bg-white p-1.5 shadow-lg"
           style={{ top: menuPos.top, left: menuPos.left }}
         >
-          <div className="flex items-center gap-1.5">
+          <div className="flex flex-col gap-0.5">
             {PLANNING_KLEUREN.map((k) => (
               <button
                 key={k}
                 type="button"
                 role="option"
                 aria-selected={kleur === k}
-                title={KLEUR_LABEL[k]}
                 onClick={() => {
                   onSelect(k);
                   setOpen(false);
                 }}
-                className={`h-6 w-6 rounded-full border-2 transition hover:scale-110 ${
-                  KLEUR_DOT[k]
-                } ${
-                  kleur === k
-                    ? "border-koopje-black/40 ring-2 ring-koopje-orange/40"
-                    : "border-transparent"
+                className={`flex items-center gap-2.5 rounded-lg px-2 py-1.5 text-left transition hover:bg-stone-50 ${
+                  kleur === k ? "bg-stone-50 ring-1 ring-koopje-orange/30" : ""
                 }`}
-              />
+              >
+                <span
+                  className={`h-5 w-5 shrink-0 rounded-full border border-black/5 ${KLEUR_DOT[k]}`}
+                  aria-hidden
+                />
+                <span className="min-w-0">
+                  <span className="block text-sm font-medium text-koopje-black">
+                    {KLEUR_NAAM[k]}
+                  </span>
+                  <span className="block text-xs text-stone-500">
+                    {KLEUR_BETEKENIS[k]}
+                  </span>
+                </span>
+              </button>
             ))}
             <button
               type="button"
               role="option"
               aria-selected={kleur == null}
-              title="Geen markering"
               onClick={() => {
                 onSelect(null);
                 setOpen(false);
               }}
-              className={`h-6 w-6 rounded-full border-2 bg-white transition hover:scale-110 ${
-                kleur == null
-                  ? "border-koopje-black/40 ring-2 ring-koopje-orange/40"
-                  : "border-stone-300"
+              className={`flex items-center gap-2.5 rounded-lg px-2 py-1.5 text-left transition hover:bg-stone-50 ${
+                kleur == null ? "bg-stone-50 ring-1 ring-koopje-orange/30" : ""
               }`}
-            />
+            >
+              <span
+                className="h-5 w-5 shrink-0 rounded-full border-2 border-stone-300 bg-white"
+                aria-hidden
+              />
+              <span className="min-w-0">
+                <span className="block text-sm font-medium text-koopje-black">
+                  Wit
+                </span>
+                <span className="block text-xs text-stone-500">Nieuw</span>
+              </span>
+            </button>
           </div>
         </div>
       )}
@@ -208,15 +257,22 @@ function KleurPicker({
 function OpmerkingPopup({
   naam,
   opmerking,
+  kleur,
   onSave,
   onClose,
 }: {
   naam: string;
   opmerking: string;
+  kleur: Exclude<PlanningKleur, null> | null;
   onSave: (v: string) => void;
   onClose: () => void;
 }) {
   const [val, setVal] = useState(opmerking);
+  const verplicht = kleur === "oranje";
+  const betekenis =
+    kleur && KLEUR_BETEKENIS[kleur]
+      ? `${KLEUR_NAAM[kleur]} — ${KLEUR_BETEKENIS[kleur]}`
+      : null;
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/30" onClick={onClose}>
       <div
@@ -224,7 +280,13 @@ function OpmerkingPopup({
         onClick={(e) => e.stopPropagation()}
       >
         <h3 className="mb-1 text-base font-semibold text-koopje-black">{naam}</h3>
-        <p className="mb-3 text-sm text-orange-600">Planning opmerking (verplicht bij oranje)</p>
+        {betekenis ? (
+          <p className="mb-1 text-xs text-stone-500">{betekenis}</p>
+        ) : null}
+        <p className="mb-3 text-sm text-koopje-black/70">
+          Planningopmerking
+          {verplicht ? " (verplicht bij oranje)" : ""}
+        </p>
         <textarea
           autoFocus
           className="w-full rounded-xl border border-stone-200 p-3 text-sm focus:border-koopje-orange focus:outline-none"
@@ -243,7 +305,10 @@ function OpmerkingPopup({
           </button>
           <button
             type="button"
-            onClick={() => { onSave(val); onClose(); }}
+            onClick={() => {
+              onSave(val);
+              onClose();
+            }}
             className="rounded-xl bg-koopje-orange px-4 py-2 text-sm font-medium text-white hover:bg-koopje-orange/90"
           >
             Opslaan
@@ -287,32 +352,36 @@ export default function AlleRittenTabel({
   onPatch: (id: string, fields: Record<string, unknown>) => void;
   onDelete: (id: string) => void;
 }) {
-  const [popup, setPopup] = useState<{ id: string; naam: string; opmerking: string } | null>(null);
+  const [popup, setPopup] = useState<{
+    id: string;
+    naam: string;
+    opmerking: string;
+    kleur: Exclude<PlanningKleur, null> | null;
+  } | null>(null);
+
+  const openOpmerkingPopup = useCallback((order: AlleRittenOrder) => {
+    const k = normalizePlanningKleur(order.planning_kleur);
+    setPopup({
+      id: order.id,
+      naam: String(order.naam ?? ""),
+      opmerking: String(order.planning_opmerking ?? ""),
+      kleur: k,
+    });
+  }, []);
 
   const handleKleurSelect = useCallback(
     (order: AlleRittenOrder, next: PlanningKleur) => {
       onPatch(order.id, { planning_kleur: next });
-      if (next === "oranje") {
+      if (next && KLEUREN_MET_OPMERKING.has(next)) {
         setPopup({
           id: order.id,
           naam: String(order.naam ?? ""),
           opmerking: String(order.planning_opmerking ?? ""),
+          kleur: next,
         });
       }
     },
     [onPatch]
-  );
-
-  const handleNaamClick = useCallback(
-    (order: AlleRittenOrder) => {
-      if ((order.planning_kleur as PlanningKleur) !== "oranje") return;
-      setPopup({
-        id: order.id,
-        naam: String(order.naam ?? ""),
-        opmerking: String(order.planning_opmerking ?? ""),
-      });
-    },
-    []
   );
 
   const handleOpmerkingSave = useCallback(
@@ -355,6 +424,7 @@ export default function AlleRittenTabel({
         <OpmerkingPopup
           naam={popup.naam}
           opmerking={popup.opmerking}
+          kleur={popup.kleur}
           onSave={(v) => handleOpmerkingSave(popup.id, v)}
           onClose={() => setPopup(null)}
         />
@@ -383,7 +453,8 @@ export default function AlleRittenTabel({
             {orders.map((order) => {
               const kleur = normalizePlanningKleur(order.planning_kleur);
               const rowBg = kleur ? KLEUR_ROW[kleur] : "";
-              const isOranje = kleur === "oranje";
+              const heeftOpmerkingUi =
+                kleur != null && KLEUREN_MET_OPMERKING.has(kleur);
               const woonplaats = extractWoonplaats(order.volledig_adres as string);
               const telefoon = String(order.telefoon_e164 ?? order.telefoon_nummer ?? "").trim();
               const prijs = typeof order.bestelling_totaal_prijs === "number"
@@ -419,20 +490,27 @@ export default function AlleRittenTabel({
 
                   {/* Naam */}
                   <td className="border border-stone-200 px-2 py-1.5 min-w-[8rem]">
-                    {isOranje ? (
+                    {heeftOpmerkingUi && kleur ? (
                       <div className="flex items-center gap-1">
                         <button
                           type="button"
-                          onClick={() => handleNaamClick(order)}
-                          className="shrink-0 text-orange-400 hover:text-orange-600"
-                          title={order.planning_opmerking ? String(order.planning_opmerking) : "Voeg opmerking toe"}
+                          onClick={() => openOpmerkingPopup(order)}
+                          className={`shrink-0 ${KLEUR_ACCENT[kleur] ?? "text-stone-400"}`}
+                          title={
+                            order.planning_opmerking
+                              ? String(order.planning_opmerking)
+                              : "Planningopmerking bekijken / aanpassen"
+                          }
+                          aria-label="Planningopmerking"
                         >
                           💬
                         </button>
                         <EditableCell
                           value={String(order.naam ?? "")}
                           onSave={(v) => onPatch(order.id, { naam: v || null })}
-                          className="font-medium text-orange-700"
+                          className={
+                            KLEUR_NAAM_TEXT[kleur] ?? "font-medium text-koopje-black"
+                          }
                           placeholder="—"
                         />
                       </div>
