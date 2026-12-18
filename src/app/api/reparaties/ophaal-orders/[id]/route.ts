@@ -1,19 +1,19 @@
 import { NextRequest, NextResponse } from "next/server";
 import { requireAccountEmail } from "@/lib/account";
 import { createServerSupabaseClient } from "@/lib/supabase";
-import { assertOphaalWachtkamerOrder } from "@/lib/ophalen-vervolg";
+import { assertTerugbrengenBronOrder } from "@/lib/ophalen-vervolg";
 import { splitVolledigAdres } from "@/lib/adres-fields";
 
 export const dynamic = "force-dynamic";
 
 type Ctx = { params: Promise<{ id: string }> };
 
-/** Detail van één ophaalorder in de wachtkamer (voor vervolgformulieren). */
+/** Detail voor terugbrengen: wachtkamer of open winkelafhaal. */
 export async function GET(request: NextRequest, ctx: Ctx) {
   try {
     const ownerEmail = requireAccountEmail(request);
     const { id } = await ctx.params;
-    const order = await assertOphaalWachtkamerOrder(
+    const order = await assertTerugbrengenBronOrder(
       createServerSupabaseClient(),
       ownerEmail,
       String(id ?? "").trim()

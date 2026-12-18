@@ -8,6 +8,12 @@ export type VerzekeringValues = {
   bedragStr: string;
 };
 
+export type VerzekeringRegelToggle = {
+  key: string;
+  label: string;
+  verzekering: boolean;
+};
+
 export function emptyVerzekering(): VerzekeringValues {
   return {
     vergoeding: false,
@@ -140,6 +146,15 @@ type Props = {
   /** Factuurtotaal voor % ↔ € sync. */
   totaal: number;
   compact?: boolean;
+  /** Bij aanmaken nog niet invulbaar; wel bij afronden/factureren. */
+  hideEigenRisico?: boolean;
+  /** Productregels — alleen bij vergoeding=ja. */
+  regels?: VerzekeringRegelToggle[];
+  onToggleRegel?: (key: string, on: boolean) => void;
+  onToggleAlles?: () => void;
+  arbeidVerzekering?: boolean;
+  arbeidLabel?: string;
+  onToggleArbeid?: (on: boolean) => void;
 };
 
 export default function VerzekeringFields({
@@ -147,6 +162,13 @@ export default function VerzekeringFields({
   onChange,
   totaal,
   compact = false,
+  hideEigenRisico = false,
+  regels = [],
+  onToggleRegel,
+  onToggleAlles,
+  arbeidVerzekering = false,
+  arbeidLabel = "Arbeidskosten",
+  onToggleArbeid,
 }: Props) {
   function setPct(raw: string) {
     const p = parseFloat(raw.replace(",", "."));
@@ -168,6 +190,13 @@ export default function VerzekeringFields({
     }
     onChange({ ...value, bedragStr: raw, pctStr });
   }
+
+  const showRegels =
+    value.vergoeding && (regels.length > 0 || onToggleArbeid);
+  const allOn =
+    regels.length > 0 &&
+    regels.every((r) => r.verzekering) &&
+    (onToggleArbeid ? arbeidVerzekering : true);
 
   return (
     <div className={compact ? "space-y-3" : "space-y-4"}>
@@ -200,52 +229,133 @@ export default function VerzekeringFields({
               onChange={(v) => onChange({ ...value, viaOns: v })}
             />
           </div>
-          <div>
-            <p className="text-sm font-medium text-koopje-black">Eigen risico?</p>
-            <YesNo
-              name="eigen-risico"
-              value={value.eigenRisico}
-              onChange={(v) =>
-                onChange({
-                  ...value,
-                  eigenRisico: v,
-                  pctStr: v ? value.pctStr : "0",
-                  bedragStr: v ? value.bedragStr : "0.00",
-                })
-              }
-            />
-          </div>
-          {value.eigenRisico && (
-            <div className="grid grid-cols-2 gap-3">
-              <label className="block text-sm">
-                Eigen risico (%)
-                <input
-                  type="text"
-                  inputMode="decimal"
-                  value={value.pctStr}
-                  onChange={(e) => setPct(e.target.value)}
-                  placeholder="bijv. 10"
-                  className="mt-1 w-full rounded-xl border border-koopje-black/20 bg-white px-3 py-2 text-sm outline-none focus:border-koopje-orange"
-                />
-              </label>
-              <label className="block text-sm">
-                Eigen risico (€)
-                <input
-                  type="text"
-                  inputMode="decimal"
-                  value={value.bedragStr}
-                  onChange={(e) => setBedrag(e.target.value)}
-                  placeholder="bijv. 50.00"
-                  className="mt-1 w-full rounded-xl border border-koopje-black/20 bg-white px-3 py-2 text-sm outline-none focus:border-koopje-orange"
-                />
-              </label>
-              {totaal > 0 && (
-                <p className="col-span-2 text-xs text-koopje-black/50">
-                  Op basis van totaal €{totaal.toFixed(2)} — één veld vult het
-                  andere automatisch.
+
+          {showRegels && (
+            <div className="space-y-2 rounded-xl border border-koopje-black/10 bg-white px-3 py-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <p className="text-sm font-medium text-koopje-black">
+                  Valt onder verzekering?
                 </p>
-              )}
+                {onToggleAlles && regels.length > 0 ? (
+                  <button
+                    type="button"
+                    onClick={onToggleAlles}
+                    className={`rounded-full px-2.5 py-1 text-xs font-medium ${
+                      allOn
+                        ? "bg-koopje-orange text-white"
+                        : "border border-koopje-black/15 bg-stone-50 text-koopje-black hover:border-koopje-orange"
+                    }`}
+                  >
+                    Alles
+                  </button>
+                ) : null}
+              </div>
+              <p className="text-xs text-koopje-black/50">
+                Aangevinkt → verzekeringsfactuur. Niet aangevinkt → factuur naar
+                de klant (eigen risico, of aparte klantfactuur bij 0% ER).
+              </p>
+              <ul className="space-y-1.5">
+                {regels.map((r) => (
+                  <label
+                    key={r.key}
+                    className={`flex cursor-pointer items-start gap-2.5 rounded-lg border px-2.5 py-2 text-sm ${
+                      r.verzekering
+                        ? "border-orange-200 bg-orange-50"
+                        : "border-stone-200 bg-white hover:bg-stone-50"
+                    }`}
+                  >
+                    <input
+                      type="checkbox"
+                      className="mt-0.5 accent-koopje-orange"
+                      checked={r.verzekering}
+                      onChange={(e) =>
+                        onToggleRegel?.(r.key, e.target.checked)
+                      }
+                    />
+                    <span className="min-w-0 flex-1 text-koopje-black">
+                      {r.label || "—"}
+                    </span>
+                  </label>
+                ))}
+                {onToggleArbeid ? (
+                  <label
+                    className={`flex cursor-pointer items-start gap-2.5 rounded-lg border px-2.5 py-2 text-sm ${
+                      arbeidVerzekering
+                        ? "border-orange-200 bg-orange-50"
+                        : "border-stone-200 bg-white hover:bg-stone-50"
+                    }`}
+                  >
+                    <input
+                      type="checkbox"
+                      className="mt-0.5 accent-koopje-orange"
+                      checked={arbeidVerzekering}
+                      onChange={(e) => onToggleArbeid(e.target.checked)}
+                    />
+                    <span className="min-w-0 flex-1 text-koopje-black">
+                      {arbeidLabel}
+                    </span>
+                  </label>
+                ) : null}
+              </ul>
             </div>
+          )}
+
+          {!hideEigenRisico && (
+            <>
+              <div>
+                <p className="text-sm font-medium text-koopje-black">
+                  Eigen risico?
+                </p>
+                <YesNo
+                  name="eigen-risico"
+                  value={value.eigenRisico}
+                  onChange={(v) =>
+                    onChange({
+                      ...value,
+                      eigenRisico: v,
+                      pctStr: v ? value.pctStr : "0",
+                      bedragStr: v ? value.bedragStr : "0.00",
+                    })
+                  }
+                />
+                <p className="mt-1 text-xs text-koopje-black/50">
+                  Nee (0%): niet-verzekerde regels gaan op een aparte
+                  klantfactuur. Ja: die regels gaan op de eigen-risico-factuur.
+                </p>
+              </div>
+              {value.eigenRisico && (
+                <div className="grid grid-cols-2 gap-3">
+                  <label className="block text-sm">
+                    Eigen risico (%)
+                    <input
+                      type="text"
+                      inputMode="decimal"
+                      value={value.pctStr}
+                      onChange={(e) => setPct(e.target.value)}
+                      placeholder="bijv. 10"
+                      className="mt-1 w-full rounded-xl border border-koopje-black/20 bg-white px-3 py-2 text-sm outline-none focus:border-koopje-orange"
+                    />
+                  </label>
+                  <label className="block text-sm">
+                    Eigen risico (€)
+                    <input
+                      type="text"
+                      inputMode="decimal"
+                      value={value.bedragStr}
+                      onChange={(e) => setBedrag(e.target.value)}
+                      placeholder="bijv. 50.00"
+                      className="mt-1 w-full rounded-xl border border-koopje-black/20 bg-white px-3 py-2 text-sm outline-none focus:border-koopje-orange"
+                    />
+                  </label>
+                  {totaal > 0 && (
+                    <p className="col-span-2 text-xs text-koopje-black/50">
+                      Registratie — de factuurinhoud volgt uit de
+                      productkeuze hierboven.
+                    </p>
+                  )}
+                </div>
+              )}
+            </>
           )}
         </>
       )}

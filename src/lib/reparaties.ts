@@ -125,7 +125,126 @@ export type ReparatieRegelInput = {
   kolom_tekst?: string | null;
   /** Deze regel valt onder garantie → prijs €0. */
   onder_garantie?: boolean | null;
+  /** Productonderdelen van deze regel → verzekeringsfactuur. */
+  onder_verzekering?: boolean | null;
+  /**
+   * Alleen relevant op de regel die arbeid_uren draagt: arbeid →
+   * verzekeringsfactuur (anders klant/eigen-risico-factuur).
+   */
+  arbeid_onder_verzekering?: boolean | null;
 };
+
+export type ReparatieFactuurSplitLine = {
+  description: string;
+  priceIncl: number;
+  quantity: number;
+  shopifyProductId?: number | null;
+};
+
+/**
+ * Split reparatieregels over verzekeringsfactuur vs klant/eigen-risico-factuur.
+ * Aangevinkte onderdelen (+ optioneel arbeid) → insured; rest → customer.
+ */
+export function splitReparatieRegelsForVerzekering(
+  regels: ReparatieRegelInput[]
+): {
+  insured: ReparatieFactuurSplitLine[];
+  customer: ReparatieFactuurSplitLine[];
+} {
+  const insured: ReparatieFactuurSplitLine[] = [];
+  const customer: ReparatieFactuurSplitLine[] = [];
+  let arbeidInsuredUren = 0;
+  let arbeidCustomerUren = 0;
+
+  for (const r of regels) {
+    const under = Boolean(r.onder_verzekering);
+    const bucket = under ? insured : customer;
+
+    if (r.kind === "voorrijkosten") {
+      const bedrag = Math.max(0, Number(r.voorrij_bedrag ?? 0) || 0);
+      if (bedrag >= 0.01) {
+        bucket.push({
+          description: String(r.naam ?? "Voorrijkosten").trim() || "Voorrijkosten",
+          priceIncl: bedrag,
+          quantity: 1,
+        });
+      }
+      continue;
+    }
+
+    const onderdelen: ReparatieOnderdeel[] =
+      Array.isArray(r.onderdelen) && r.onderdelen.length > 0
+        ? r.onderdelen
+        : (() => {
+            const naam = String(r.onderdeel_naam ?? r.naam ?? "").trim();
+            if (!naam) return [];
+            return [
+              {
+                naam,
+                prijs_incl: Number(r.onderdeel_prijs_incl ?? 0) || 0,
+                shopify_product_id: r.shopify_product_id ?? null,
+                shopify_variant_id: r.shopify_variant_id ?? null,
+              },
+            ];
+          })();
+
+    for (const o of onderdelen) {
+      const naam = String(o.naam ?? "").trim();
+      if (!naam) continue;
+      const prijs = Math.max(0, Number(o.prijs_incl ?? 0) || 0);
+      // €0 (garantie) mag op factuur blijven voor overzicht.
+      bucket.push({
+        description: naam,
+        priceIncl: prijs,
+        quantity: 1,
+        shopifyProductId: o.shopify_product_id ?? null,
+      });
+    }
+
+    const uren = Math.max(0, Number(r.arbeid_uren ?? 0) || 0);
+    if (uren > 0) {
+      const arbeidUnder =
+        r.arbeid_onder_verzekering != null
+          ? Boolean(r.arbeid_onder_verzekering)
+          : under;
+      if (arbeidUnder) arbeidInsuredUren += uren;
+      else arbeidCustomerUren += uren;
+    }
+  }
+
+  if (arbeidInsuredUren > 0) {
+    const prijs = arbeidPrijsIncl(arbeidInsuredUren);
+    if (prijs >= 0.01) {
+      insured.push({
+        description: "Arbeidskosten",
+        priceIncl: prijs,
+        quantity: 1,
+      });
+    }
+  }
+  if (arbeidCustomerUren > 0) {
+    const prijs = arbeidPrijsIncl(arbeidCustomerUren);
+    if (prijs >= 0.01) {
+      customer.push({
+        description: "Arbeidskosten",
+        priceIncl: prijs,
+        quantity: 1,
+      });
+    }
+  }
+
+  return { insured, customer };
+}
+
+export function reparatieRegelsHaveVerzekeringSplit(
+  regels: ReparatieRegelInput[] | null | undefined
+): boolean {
+  if (!Array.isArray(regels) || regels.length === 0) return false;
+  return regels.some(
+    (r) =>
+      Boolean(r.onder_verzekering) || Boolean(r.arbeid_onder_verzekering)
+  );
+}
 
 /** Prefix bovenaan de productenkolom per ordertype. */
 export function reparatieSoortProductenPrefix(soort: ReparatieSoort): string {
@@ -366,6 +485,12 @@ export function expandReparatieRegelsFromInput(
           : Number(s.arbeid_uren) || 0,
         kolom_tekst: String(r.kolom_tekst ?? "").trim() || null,
         onder_garantie: Boolean(r.onder_garantie) || null,
+        onder_verzekering:
+          r.onder_verzekering == null ? null : Boolean(r.onder_verzekering),
+        arbeid_onder_verzekering:
+          r.arbeid_onder_verzekering == null
+            ? null
+            : Boolean(r.arbeid_onder_verzekering),
       });
     } else if (r.kind === "custom") {
       const inputOnderdelen = parseOnderdelenInput(r.onderdelen);
@@ -392,6 +517,12 @@ export function expandReparatieRegelsFromInput(
         arbeid_uren: Math.max(0, Number(r.arbeid_uren) || 0),
         kolom_tekst: String(r.kolom_tekst ?? "").trim() || null,
         onder_garantie: Boolean(r.onder_garantie) || null,
+        onder_verzekering:
+          r.onder_verzekering == null ? null : Boolean(r.onder_verzekering),
+        arbeid_onder_verzekering:
+          r.arbeid_onder_verzekering == null
+            ? null
+            : Boolean(r.arbeid_onder_verzekering),
       });
     }
   }
@@ -702,6 +833,12 @@ export function parseStoredReparatieRegels(raw: unknown): ReparatieRegelInput[] 
         arbeid_uren: Number(r.arbeid_uren) || 0,
         kolom_tekst: r.kolom_tekst != null ? String(r.kolom_tekst) : null,
         onder_garantie: Boolean(r.onder_garantie) || null,
+        onder_verzekering:
+          r.onder_verzekering == null ? null : Boolean(r.onder_verzekering),
+        arbeid_onder_verzekering:
+          r.arbeid_onder_verzekering == null
+            ? null
+            : Boolean(r.arbeid_onder_verzekering),
       });
     } else if (kind === "custom") {
       out.push({
@@ -717,6 +854,12 @@ export function parseStoredReparatieRegels(raw: unknown): ReparatieRegelInput[] 
         arbeid_uren: Number(r.arbeid_uren) || 0,
         kolom_tekst: r.kolom_tekst != null ? String(r.kolom_tekst) : null,
         onder_garantie: Boolean(r.onder_garantie) || null,
+        onder_verzekering:
+          r.onder_verzekering == null ? null : Boolean(r.onder_verzekering),
+        arbeid_onder_verzekering:
+          r.arbeid_onder_verzekering == null
+            ? null
+            : Boolean(r.arbeid_onder_verzekering),
       });
     }
   }
@@ -736,4 +879,29 @@ export function reparatieSoortLabel(soort: ReparatieSoort): string {
     default:
       return soort;
   }
+}
+
+/** Leesbaar type, incl. ophalen+terugbrengen als gekoppeld / ook-opgehaald. */
+export function reparatieOrderTypeLabel(order: {
+  type?: string | null;
+  fiets_ook_opgehaald?: boolean | null;
+  gekoppeld_ophalen_order_id?: string | null;
+}): string {
+  const type = String(order.type ?? "").trim();
+  if (
+    type === "reparatie_terugbrengen" &&
+    (Boolean(order.fiets_ook_opgehaald) ||
+      Boolean(String(order.gekoppeld_ophalen_order_id ?? "").trim()))
+  ) {
+    return "Ophalen + terugbrengen";
+  }
+  if (
+    type === "reparatie_deur" ||
+    type === "reparatie_ophalen" ||
+    type === "reparatie_terugbrengen" ||
+    type === "reparatie_winkel"
+  ) {
+    return reparatieSoortLabel(type);
+  }
+  return type || "—";
 }

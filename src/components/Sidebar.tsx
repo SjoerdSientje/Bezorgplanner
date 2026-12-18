@@ -76,6 +76,7 @@ function buildGroups(mpPaused: boolean): NavGroup[] {
           ? [{ href: "/bezorgplanner/mp-orders", label: "MP orders" }]
           : []),
         { href: "/afgeronde-orders/reparaties", label: "Afgeronde reparaties" },
+        { href: "/afgeronde-orders/pakketjes", label: "Bezorgde pakketjes" },
       ],
     },
     {

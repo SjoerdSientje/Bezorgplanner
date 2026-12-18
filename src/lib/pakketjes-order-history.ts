@@ -22,6 +22,9 @@ import {
   type ShopifyOrder,
 } from "@/lib/shopify-order";
 
+/** Marker op gearchiveerde pakketjes in `orders` (geen echte bezorger). */
+export const PAKKETJES_BEZORGER_NAAM = "Pakket";
+
 export type ArchivePakketjesResult = {
   id: string;
   created: boolean;
@@ -163,7 +166,7 @@ export async function upsertCompletedShopifyPakketOrder(
     }
 
     if (!String(existing.bezorger_naam ?? "").trim()) {
-      patch.bezorger_naam = "Pakket";
+      patch.bezorger_naam = PAKKETJES_BEZORGER_NAAM;
     }
 
     if (moneybirdInvoiceId && !String(existing.moneybird_invoice_id ?? "").trim()) {
@@ -243,7 +246,7 @@ export async function upsertCompletedShopifyPakketOrder(
     mp_tags: mapped.mp_tags,
     line_items_json: mapped.line_items_json,
     afgerond_at: handledAt,
-    bezorger_naam: "Pakket",
+    bezorger_naam: PAKKETJES_BEZORGER_NAAM,
     moneybird_invoice_id: moneybirdInvoiceId,
     created_at: createdAt,
   };

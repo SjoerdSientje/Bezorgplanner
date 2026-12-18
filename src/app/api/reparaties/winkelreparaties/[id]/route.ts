@@ -57,7 +57,7 @@ export async function PATCH(request: NextRequest, context: Ctx) {
     const ownerEmail = requireAccountEmail(request);
     const { id } = await context.params;
     const orderId = String(id ?? "").trim();
-    await loadOpenOrder(ownerEmail, orderId);
+    const existing = await loadOpenOrder(ownerEmail, orderId);
 
     const body = await request.json();
     const patch: Record<string, unknown> = {
@@ -104,13 +104,29 @@ export async function PATCH(request: NextRequest, context: Ctx) {
         .toLowerCase();
       if (raw === "ja" || raw === "nee" || raw === "onbekend") {
         patch.klant_heeft_garantie = raw;
+        if (raw !== "nee") patch.garantie_niet_reden = null;
       } else if (body.klant_heeft_garantie == null || body.klant_heeft_garantie === "") {
         patch.klant_heeft_garantie = "onbekend";
+        patch.garantie_niet_reden = null;
       } else {
         return NextResponse.json(
           { error: "Ongeldige garantie-status (ja/nee/onbekend)." },
           { status: 400 }
         );
+      }
+    }
+
+    if ("garantie_niet_reden" in body) {
+      const status = String(
+        patch.klant_heeft_garantie ?? existing.klant_heeft_garantie ?? ""
+      )
+        .trim()
+        .toLowerCase();
+      if (status === "nee") {
+        const t = String(body.garantie_niet_reden ?? "").trim();
+        patch.garantie_niet_reden = t || null;
+      } else {
+        patch.garantie_niet_reden = null;
       }
     }
 

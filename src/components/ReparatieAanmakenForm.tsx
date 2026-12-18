@@ -33,7 +33,6 @@ import {
   reparatieSoortHeeftProducten,
   reparatieSoortProductenPrefix,
   standaardReparatieTotaalIncl,
-  type ReparatieBetaalwijze,
   type ReparatieOnderdeel,
   type ReparatieSoort,
   type ReparatieStandaardItem,
@@ -59,6 +58,7 @@ type DraftRegel = {
   onderdelen: DraftOnderdeel[];
   arbeid_uren: string;
   garantie?: boolean;
+  verzekering?: boolean;
 };
 
 function mkKey() {
@@ -98,7 +98,6 @@ export default function ReparatieAanmakenForm({
 }: ReparatieAanmakenFormProps) {
   const router = useRouter();
   const [soort, setSoort] = useState<ReparatieSoort>("reparatie_winkel");
-  const [betaalwijze, setBetaalwijze] = useState<ReparatieBetaalwijze>("factuur");
   const [vrijeTekst, setVrijeTekst] = useState("");
   const [heeftAlOfferte, setHeeftAlOfferte] = useState(false);
   const [offerteNummer, setOfferteNummer] = useState("");
@@ -144,13 +143,14 @@ export default function ReparatieAanmakenForm({
   const [verzekering, setVerzekering] = useState<VerzekeringValues>(emptyVerzekering);
   const [garantieStatus, setGarantieStatus] =
     useState<GarantieStatus>("onbekend");
+  const [garantieNietReden, setGarantieNietReden] = useState("");
   const [arbeidGarantie, setArbeidGarantie] = useState(false);
+  const [arbeidVerzekering, setArbeidVerzekering] = useState(false);
   const [arbeidPrijsOrig, setArbeidPrijsOrig] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const needsProducts = reparatieSoortHeeftProducten(soort);
-  const showBetaling = soort !== "reparatie_ophalen";
   const showVoorrij = soort !== "reparatie_winkel";
 
   const loadStandaard = useCallback(async () => {
@@ -403,6 +403,7 @@ export default function ReparatieAanmakenForm({
 
   function handleGarantieStatusChange(next: GarantieStatus) {
     setGarantieStatus(next);
+    if (next !== "nee") setGarantieNietReden("");
     if (next !== "ja") {
       setRegels((prev) =>
         prev.map((r) => ({
@@ -439,6 +440,53 @@ export default function ReparatieAanmakenForm({
                   .filter(Boolean)
                   .join(" + ") || r.naam,
           garantie: Boolean(r.garantie),
+        })),
+    [regels]
+  );
+
+  function applyRegelVerzekering(key: string, on: boolean) {
+    setRegels((prev) =>
+      prev.map((r) => (r.key === key ? { ...r, verzekering: on } : r))
+    );
+  }
+
+  function applyArbeidVerzekering(on: boolean) {
+    setArbeidVerzekering(on);
+  }
+
+  function applyVerzekeringAlles() {
+    const allOn =
+      regels.every((r) => Boolean(r.verzekering)) && arbeidVerzekering;
+    const next = !allOn;
+    setRegels((prev) => prev.map((r) => ({ ...r, verzekering: next })));
+    setArbeidVerzekering(next);
+  }
+
+  function handleVerzekeringChange(next: VerzekeringValues) {
+    setVerzekering(next);
+    if (!next.vergoeding) {
+      setRegels((prev) => prev.map((r) => ({ ...r, verzekering: false })));
+      setArbeidVerzekering(false);
+    }
+  }
+
+  const verzekeringRegelToggles = useMemo(
+    () =>
+      regels
+        .filter((r) => {
+          if (r.mode === "vrij") return Boolean(r.naam.trim());
+          return r.onderdelen.some((o) => o.naam.trim());
+        })
+        .map((r) => ({
+          key: r.key,
+          label:
+            r.mode === "vrij"
+              ? r.naam.trim()
+              : r.onderdelen
+                  .map((o) => o.naam.trim())
+                  .filter(Boolean)
+                  .join(" + ") || r.naam,
+          verzekering: Boolean(r.verzekering),
         })),
     [regels]
   );
@@ -719,6 +767,19 @@ export default function ReparatieAanmakenForm({
       setError("Vul een omschrijving in bij elke vrije tekstregel.");
       return;
     }
+    if (
+      (isWinkel || soort === "reparatie_deur") &&
+      verzekering.vergoeding
+    ) {
+      const anyInsured =
+        arbeidVerzekering || regels.some((r) => Boolean(r.verzekering));
+      if (!anyInsured) {
+        setError(
+          "Vink minstens één product (of arbeid) aan onder verzekering."
+        );
+        return;
+      }
+    }
     if (offerteAllowed(soort) && heeftAlOfferte && !moneybirdEstimateId) {
       setError("Haal eerst de Moneybird-offerte op met het offertenummer.");
       return;
@@ -746,10 +807,16 @@ export default function ReparatieAanmakenForm({
     try {
       // Arbeidskosten: bedrag → uren, alles op eerste regel.
       const arbeidUren = arbeidUrenFromPrijsIncl(arbeidBedragParsed);
+      const vergoeding = Boolean(verzekering.vergoeding);
       const payloadRegels = needsProducts
         ? regels.map((r, i) => {
             const uren = i === 0 ? (arbeidGarantie ? 0 : arbeidUren) : 0;
             const onderGarantie = Boolean(r.garantie);
+            const onderVerzekering = vergoeding
+              ? Boolean(r.verzekering)
+              : null;
+            const arbeidOnderVerzekering =
+              vergoeding && i === 0 ? Boolean(arbeidVerzekering) : null;
             const mapOnderdeel = (o: DraftOnderdeel) => {
               const prijs =
                 parseFloat(o.prijs_incl.replace(",", ".")) || 0;
@@ -785,6 +852,8 @@ export default function ReparatieAanmakenForm({
                 onderdelen: [mapped],
                 arbeid_uren: uren,
                 onder_garantie: onderGarantie || null,
+                onder_verzekering: onderVerzekering,
+                arbeid_onder_verzekering: arbeidOnderVerzekering,
               };
             }
             const onderdelen = r.onderdelen
@@ -803,6 +872,8 @@ export default function ReparatieAanmakenForm({
                 onderdelen,
                 arbeid_uren: uren,
                 onder_garantie: onderGarantie || null,
+                onder_verzekering: onderVerzekering,
+                arbeid_onder_verzekering: arbeidOnderVerzekering,
               };
             }
             const first = onderdelen[0];
@@ -816,6 +887,8 @@ export default function ReparatieAanmakenForm({
               onderdelen,
               arbeid_uren: uren,
               onder_garantie: onderGarantie || null,
+              onder_verzekering: onderVerzekering,
+              arbeid_onder_verzekering: arbeidOnderVerzekering,
             };
           })
         : [];
@@ -825,7 +898,6 @@ export default function ReparatieAanmakenForm({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           soort,
-          betaalwijze: soort === "reparatie_ophalen" ? "contant" : betaalwijze,
           producten_nog_niet_bekend: false,
           producten_vrije_tekst:
             soort === "reparatie_ophalen" ? vrijeTekst.trim() : undefined,
@@ -865,7 +937,20 @@ export default function ReparatieAanmakenForm({
           ...(isWinkel || soort === "reparatie_deur"
             ? {
                 klant_heeft_garantie: garantieStatus,
-                ...verzekeringToPatch(verzekering, totaal),
+                garantie_niet_reden:
+                  garantieStatus === "nee"
+                    ? garantieNietReden.trim() || null
+                    : null,
+                // Eigen risico pas bij afronden/factureren — niet bij aanmaken.
+                ...verzekeringToPatch(
+                  {
+                    ...verzekering,
+                    eigenRisico: null,
+                    pctStr: "",
+                    bedragStr: "",
+                  },
+                  totaal
+                ),
               }
             : {}),
         }),
@@ -941,43 +1026,17 @@ export default function ReparatieAanmakenForm({
               </div>
             </fieldset>
 
-            {showBetaling && (
-              <fieldset>
-                <legend className="text-sm font-medium text-koopje-black">Betaling</legend>
-                <div className="mt-2 flex gap-2">
-                  {(
-                    [
-                      [
-                        "factuur",
-                        soort === "reparatie_winkel"
-                          ? "Factuur (concept tot vervolg)"
-                          : "Factuur (concept tot afronden)",
-                      ],
-                      ["contant", "Contant (geen factuur)"],
-                    ] as const
-                  ).map(([value, label]) => (
-                    <button
-                      key={value}
-                      type="button"
-                      onClick={() => setBetaalwijze(value)}
-                      className={`rounded-full px-3 py-1.5 text-sm ${
-                        betaalwijze === value
-                          ? "bg-koopje-orange text-white"
-                          : "bg-stone-100 text-koopje-black"
-                      }`}
-                    >
-                      {label}
-                    </button>
-                  ))}
-                </div>
-              </fieldset>
-            )}
-
-            {soort === "reparatie_ophalen" && (
+            {soort === "reparatie_ophalen" ? (
               <p className="rounded-lg bg-stone-50 px-3 py-2 text-sm text-koopje-black/60">
-                Ophalen-orders krijgen geen factuur.
+                Ophalen-orders krijgen nog geen factuur; die volgt bij het
+                vervolg.
               </p>
-            )}
+            ) : needsProducts ? (
+              <p className="rounded-lg bg-stone-50 px-3 py-2 text-sm text-koopje-black/60">
+                Er wordt automatisch een conceptfactuur in Moneybird aangemaakt.
+                Contant of factuur kies je later bij het afronden/vervolg.
+              </p>
+            ) : null}
 
             <label className="block text-sm">
               E-mail
@@ -1632,6 +1691,8 @@ export default function ReparatieAanmakenForm({
                   <GarantieFields
                     status={garantieStatus}
                     onStatusChange={handleGarantieStatusChange}
+                    nietReden={garantieNietReden}
+                    onNietRedenChange={setGarantieNietReden}
                     regels={garantieRegelToggles}
                     onToggleRegel={applyRegelGarantie}
                     onToggleAlles={applyGarantieAlles}
@@ -1647,8 +1708,16 @@ export default function ReparatieAanmakenForm({
                   </h2>
                   <VerzekeringFields
                     value={verzekering}
-                    onChange={setVerzekering}
+                    onChange={handleVerzekeringChange}
                     totaal={totaal}
+                    hideEigenRisico
+                    regels={verzekeringRegelToggles}
+                    onToggleRegel={applyRegelVerzekering}
+                    onToggleAlles={applyVerzekeringAlles}
+                    arbeidVerzekering={arbeidVerzekering}
+                    onToggleArbeid={
+                      regels.length > 0 ? applyArbeidVerzekering : undefined
+                    }
                   />
                 </section>
               </>

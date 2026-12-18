@@ -25,17 +25,23 @@ type OrderRow = {
   bestelling_totaal_prijs: number | null;
   opmerkingen_klant: string | null;
   link_factuur: string | null;
+  link_factuur_eigen_risico: string | null;
   link_aankoopbewijs: string | null;
   created_at: string | null;
   afgerond_at: string | null;
   opgehaald_at: string | null;
   opgehaald_door: string | null;
   gekoppeld_ophalen_order_id: string | null;
+  fiets_ook_opgehaald: boolean | null;
   ophalen_afgehandeld_via: string | null;
   moneybird_estimate_number: string | null;
   bezorger_naam: string | null;
   aangemaakt_door: string | null;
   achtergrondverhaal: string | null;
+  klant_heeft_garantie: string | null;
+  garantie_niet_reden: string | null;
+  vergoeding_via_verzekering: boolean | null;
+  via_ons_verzekerd: boolean | null;
 };
 
 type LinkedOphalen = {
@@ -46,7 +52,7 @@ type LinkedOphalen = {
 };
 
 const ORDER_SELECT =
-  "id, source, type, status, order_nummer, email, producten, line_items_json, bestelling_totaal_prijs, opmerkingen_klant, link_factuur, link_aankoopbewijs, created_at, afgerond_at, opgehaald_at, opgehaald_door, gekoppeld_ophalen_order_id, ophalen_afgehandeld_via, moneybird_estimate_number, bezorger_naam, aangemaakt_door, achtergrondverhaal";
+  "id, source, type, status, order_nummer, email, producten, line_items_json, bestelling_totaal_prijs, opmerkingen_klant, link_factuur, link_factuur_eigen_risico, link_aankoopbewijs, created_at, afgerond_at, opgehaald_at, opgehaald_door, gekoppeld_ophalen_order_id, fiets_ook_opgehaald, ophalen_afgehandeld_via, moneybird_estimate_number, bezorger_naam, aangemaakt_door, achtergrondverhaal, klant_heeft_garantie, garantie_niet_reden, vergoeding_via_verzekering, via_ons_verzekerd";
 
 function parseProducten(
   producten: string | null | undefined,
@@ -104,7 +110,9 @@ function toDetail(
     type === "reparatie_ophalen" && via === "winkelafhaal";
   const isTerugbrengFlow =
     type === "reparatie_terugbrengen" &&
-    (hasLinked || Boolean(String(row.gekoppeld_ophalen_order_id ?? "").trim()));
+    (hasLinked ||
+      Boolean(String(row.gekoppeld_ophalen_order_id ?? "").trim()) ||
+      Boolean(row.fiets_ook_opgehaald));
 
   const ophaalCreated = linkedOphalen?.created_at ?? row.created_at;
   const ophaalDoor =
@@ -127,6 +135,7 @@ function toDetail(
       type: row.type,
       ophalenAfgehandeldVia: row.ophalen_afgehandeld_via,
       gekoppeldOphalen: isTerugbrengFlow,
+      fietsOokOpgehaald: Boolean(row.fiets_ook_opgehaald),
     }),
     totaalPrijs:
       totaal != null && Number.isFinite(Number(totaal)) ? Number(totaal) : null,
@@ -160,8 +169,23 @@ function toDetail(
       : null,
     ophalenAfgehandeldVia: via || null,
     achtergrondverhaal: String(row.achtergrondverhaal ?? "").trim() || null,
+    garantieStatus: (() => {
+      const raw = String(row.klant_heeft_garantie ?? "")
+        .trim()
+        .toLowerCase();
+      if (raw === "ja" || raw === "nee" || raw === "onbekend") return raw;
+      return null;
+    })(),
+    garantieNietReden: String(row.garantie_niet_reden ?? "").trim() || null,
+    vergoedingViaVerzekering: Boolean(row.vergoeding_via_verzekering),
+    viaOnsVerzekerd:
+      row.via_ons_verzekerd == null
+        ? null
+        : Boolean(row.via_ons_verzekerd),
     producten: parseProducten(row.producten, row.line_items_json),
     linkFactuur: String(row.link_factuur ?? "").trim() || null,
+    linkFactuurEigenRisico:
+      String(row.link_factuur_eigen_risico ?? "").trim() || null,
     linkAankoopbewijs: String(row.link_aankoopbewijs ?? "").trim() || null,
     offerteNummer: String(row.moneybird_estimate_number ?? "").trim() || null,
   };

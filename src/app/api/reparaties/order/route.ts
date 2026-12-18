@@ -7,6 +7,7 @@ import {
 import { createServerSupabaseClient } from "@/lib/supabase";
 import { defaultMeenemenInPlanning } from "@/lib/planning-date";
 import {
+  buildOphalenTerugbrengenProductenKolom,
   buildReparatieLineItemsJson,
   buildReparatieProductenKolom,
   buildReparatieShopifyLineItems,
@@ -14,6 +15,7 @@ import {
   expandReparatieRegelsFromInput,
   listReparatieStandaardItems,
   reparatieSoortHeeftProducten,
+  stripReparatieProductenPrefix,
   stripVoorrijFromRegels,
   sumLineItemsIncl,
   type ReparatieBetaalwijze,
@@ -22,7 +24,6 @@ import {
 } from "@/lib/reparaties";
 import {
   deleteReparatieSalesInvoice,
-  sendReparatieSalesInvoice,
   upsertReparatieSalesInvoice,
   type ReparatieInvoiceLineInput,
 } from "@/lib/moneybird";
@@ -240,16 +241,8 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: "Ongeldig type." }, { status: 400 });
     }
 
-    // Ophalen: nooit factuur — geen betaalkeuze.
-    let betaalwijze = String(body.betaalwijze ?? "") as ReparatieBetaalwijze;
-    if (soort === "reparatie_ophalen") {
-      betaalwijze = "contant";
-    } else if (!["contant", "factuur"].includes(betaalwijze)) {
-      return NextResponse.json(
-        { error: "Kies contant of factuur." },
-        { status: 400 }
-      );
-    }
+    // Betaling (contant/factuur) pas bij vervolg/afronden — bij aanmaken altijd concept.
+    const betaalwijze: ReparatieBetaalwijze | null = null;
 
     const naam = String(body.naam ?? "").trim();
     const email = String(body.email ?? "").trim().toLowerCase();
@@ -397,7 +390,7 @@ export async function POST(request: NextRequest) {
     }
 
     const totaal = sumLineItemsIncl(lineItems);
-    const producten = buildReparatieProductenKolom({
+    const productenBase = buildReparatieProductenKolom({
       soort,
       modelnaam,
       vrijeTekst:
@@ -410,6 +403,18 @@ export async function POST(request: NextRequest) {
           : stripVoorrijFromRegels(expanded),
       voorrijBedrag,
     });
+    const producten = fietsOokOpgehaald
+      ? buildOphalenTerugbrengenProductenKolom({
+          modelnaam,
+          rest:
+            stripReparatieProductenPrefix(
+              productenBase,
+              "reparatie_terugbrengen",
+              modelnaam
+            ) || null,
+          voorrijBedrag,
+        })
+      : productenBase;
     const lineItemsJson = buildReparatieLineItemsJson(lineItems);
 
     const e164 = parsePhoneE164(telefoon);
@@ -484,6 +489,14 @@ export async function POST(request: NextRequest) {
           .toLowerCase();
         if (raw === "ja" || raw === "nee" || raw === "onbekend") return raw;
         return "onbekend";
+      })(),
+      garantie_niet_reden: (() => {
+        const status = String(body.klant_heeft_garantie ?? "")
+          .trim()
+          .toLowerCase();
+        if (status !== "nee") return null;
+        const t = String(body.garantie_niet_reden ?? "").trim();
+        return t || null;
       })(),
       vergoeding_via_verzekering: Boolean(body.vergoeding_via_verzekering),
       via_ons_verzekerd: Boolean(body.vergoeding_via_verzekering)
@@ -569,13 +582,11 @@ export async function POST(request: NextRequest) {
       }
     }
 
-    // Winkelreparatie: geen Moneybird-factuur bij aanmaken — pas bij Vervolg
-    // (conceptofferte bij winkelafhaal, of factuur bij terugbrengen).
+    // Conceptfactuur bij aanmaken (deur/winkel/terugbrengen met producten).
+    // Verzenden of wissen + afschrijven gebeurt pas bij vervolg/afronden.
     if (
       allowMoneybird &&
       soort !== "reparatie_ophalen" &&
-      soort !== "reparatie_winkel" &&
-      betaalwijze === "factuur" &&
       !productenNogNietBekend
     ) {
       const { first, last } = splitName(naam);
@@ -611,124 +622,26 @@ export async function POST(request: NextRequest) {
         }
       } catch (mbErr) {
         console.error("[reparaties] moneybird create:", mbErr);
-        // Terugbrengen + factuur: hard fail — anders denkt de gebruiker dat alles ok is.
         if (soort === "reparatie_terugbrengen") {
           return NextResponse.json(
             {
               error:
                 mbErr instanceof Error
-                  ? `Order aangemaakt, maar factuur mislukt: ${mbErr.message}. Controleer Moneybird.`
-                  : "Order aangemaakt, maar factuur aanmaken mislukt. Controleer Moneybird.",
+                  ? `Order aangemaakt, maar conceptfactuur mislukt: ${mbErr.message}. Controleer Moneybird.`
+                  : "Order aangemaakt, maar conceptfactuur mislukt. Controleer Moneybird.",
               order: { ...order, moneybird_invoice_id: null },
             },
             { status: 500 }
           );
         }
       }
-      if (soort === "reparatie_terugbrengen" && !moneybirdInvoiceId) {
-        return NextResponse.json(
-          {
-            error:
-              "Order aangemaakt, maar geen Moneybird-factuur aangemaakt. Controleer de koppeling en probeer opnieuw via Geplande reparaties.",
-            order: { ...order, moneybird_invoice_id: null },
-          },
-          { status: 500 }
-        );
-      }
     }
 
-    // Terugbrengen: voorraad meteen afschrijven; bij factuur meteen versturen.
-    if (soort === "reparatie_terugbrengen" && !productenNogNietBekend) {
-      try {
-        await deductInventoryForReparatieOrder(
-          supabase,
-          ownerEmail,
-          order.id,
-          orderNummer,
-          reparatieLineItemsForInventoryDeduction(lineItems)
-        );
-      } catch (invErr) {
-        console.error("[reparaties] inventory deduct (terugbrengen):", invErr);
-      }
-
-      // Bestaande offerte: op verzoek eerst verwijderen (vóór factuur versturen).
-      const estimateIdToDelete = String(
-        body.moneybird_estimate_id ?? ""
-      ).trim();
-      if (
-        allowMoneybird &&
-        Boolean(body.delete_moneybird_estimate) &&
-        estimateIdToDelete
-      ) {
-        try {
-          const { deleteMoneybirdEstimateById } = await import(
-            "@/lib/moneybird"
-          );
-          const del = await deleteMoneybirdEstimateById(estimateIdToDelete);
-          if (!del.deleted) {
-            console.warn(
-              "[reparaties] offerte verwijderen overgeslagen/mislukt:",
-              del
-            );
-          } else {
-            await supabase
-              .from("orders")
-              .update({
-                moneybird_estimate_id: null,
-                moneybird_estimate_number: null,
-              })
-              .eq("id", order.id)
-              .eq("owner_email", ownerEmail);
-          }
-        } catch (delEstErr) {
-          console.warn(
-            "[reparaties] offerte verwijderen mislukt (order/factuur gaan door):",
-            delEstErr
-          );
-        }
-      }
-
-      if (allowMoneybird && betaalwijze === "factuur") {
-        if (!moneybirdInvoiceId) {
-          return NextResponse.json(
-            {
-              error:
-                "Geen factuur-id — kan factuur niet versturen. Order staat wel in de planner (voorraad wel afgeschreven).",
-              order: { ...order, moneybird_invoice_id: null },
-            },
-            { status: 500 }
-          );
-        }
-
-        const sendRes = await sendReparatieSalesInvoice({
-          orderId: order.id,
-          invoiceId: moneybirdInvoiceId,
-          email: email || null,
-        });
-        if (!sendRes.sent) {
-          const skipped = String(sendRes.skipped ?? "");
-          // Al open/betaald = ok (dubbele webhook / handmatig al verstuurd).
-          if (!(skipped.startsWith("state_") && !skipped.includes("draft"))) {
-            console.error(
-              "[reparaties] moneybird send (terugbrengen) mislukt:",
-              sendRes
-            );
-            return NextResponse.json(
-              {
-                error: `Order aangemaakt en voorraad afgeschreven, maar factuur niet verzonden: ${
-                  sendRes.error || skipped || "onbekende fout"
-                }. Open de factuur in Moneybird en verstuur handmatig.`,
-                order: { ...order, moneybird_invoice_id: moneybirdInvoiceId },
-              },
-              { status: 500 }
-            );
-          }
-        }
-      }
-    }
-
-    // Aan huis met bekende producten: reserveren tot afronden/verwijderen.
-    if (soort === "reparatie_deur" && !productenNogNietBekend) {
+    // Reserveren tot vervolg/afronden (deur + winkel met bekende producten).
+    if (
+      (soort === "reparatie_deur" || soort === "reparatie_winkel") &&
+      !productenNogNietBekend
+    ) {
       try {
         const { reserveInventoryForReparatieOrder } = await import(
           "@/lib/inventory-reservations"
@@ -742,7 +655,23 @@ export async function POST(request: NextRequest) {
           { customerName: naam, customerPhone: e164 || telefoon || null }
         );
       } catch (invErr) {
-        console.error("[reparaties] inventory reserve (deur):", invErr);
+        console.error("[reparaties] inventory reserve:", invErr);
+      }
+    }
+
+    // Directe terugbreng-order (zeldzaam): voorraad afschrijven; factuur blijft concept
+    // tot handmatig verzenden — betaling wordt niet meer bij aanmaken gekozen.
+    if (soort === "reparatie_terugbrengen" && !productenNogNietBekend) {
+      try {
+        await deductInventoryForReparatieOrder(
+          supabase,
+          ownerEmail,
+          order.id,
+          orderNummer,
+          reparatieLineItemsForInventoryDeduction(lineItems)
+        );
+      } catch (invErr) {
+        console.error("[reparaties] inventory deduct (terugbrengen):", invErr);
       }
     }
 
@@ -809,17 +738,9 @@ export async function PATCH(request: NextRequest) {
 
     const soort = (String(body.soort ?? existing.type) ||
       existing.type) as ReparatieSoort;
-    let betaalwijze = String(
-      body.betaalwijze ?? existing.reparatie_betaalwijze ?? ""
-    ) as ReparatieBetaalwijze | "";
-    if (soort === "reparatie_ophalen") {
-      betaalwijze = "contant";
-    } else if (!["contant", "factuur"].includes(betaalwijze)) {
-      return NextResponse.json(
-        { error: "Kies contant of factuur." },
-        { status: 400 }
-      );
-    }
+    // Betaling pas bij vervolg/afronden; bij bewerken concept behouden/bijwerken.
+    const betaalwijze =
+      (existing.reparatie_betaalwijze as ReparatieBetaalwijze | null) ?? null;
 
     const naam = String(body.naam ?? existing.naam ?? "").trim();
     const email = String(body.email ?? existing.email ?? "")
@@ -964,7 +885,7 @@ export async function PATCH(request: NextRequest) {
     }
 
     const totaal = sumLineItemsIncl(lineItems);
-    const producten = buildReparatieProductenKolom({
+    const productenBase = buildReparatieProductenKolom({
       soort,
       modelnaam,
       vrijeTekst:
@@ -977,6 +898,18 @@ export async function PATCH(request: NextRequest) {
           : stripVoorrijFromRegels(expanded),
       voorrijBedrag,
     });
+    const producten = fietsOokOpgehaald
+      ? buildOphalenTerugbrengenProductenKolom({
+          modelnaam,
+          rest:
+            stripReparatieProductenPrefix(
+              productenBase,
+              "reparatie_terugbrengen",
+              modelnaam
+            ) || null,
+          voorrijBedrag,
+        })
+      : productenBase;
     const e164 = parsePhoneE164(telefoon);
     const mapsUrl = volledigAdres
       ? `https://maps.google.com/maps?q=${encodeURIComponent(volledigAdres)}`
@@ -1040,26 +973,20 @@ export async function PATCH(request: NextRequest) {
     let moneybirdInvoiceId = existing.moneybird_invoice_id as string | null;
     const allowMoneybird = mayCreateMoneybirdInvoicesForOwner(ownerEmail);
 
-    // Terugbrengen: bij bewerken geen nieuwe factuur maken/verzenden (handmatig).
-    if (!allowMoneybird) {
-      moneybirdInvoiceId = null;
-    } else if (soort === "reparatie_terugbrengen") {
-      moneybirdInvoiceId = existing.moneybird_invoice_id as string | null;
-    } else if (
-      soort === "reparatie_ophalen" ||
-      betaalwijze === "contant" ||
-      productenNogNietBekend
-    ) {
-      try {
-        await deleteReparatieSalesInvoice({
-          orderId,
-          invoiceId: moneybirdInvoiceId,
-        });
-      } catch (e) {
-        console.error("[reparaties] moneybird delete:", e);
+    if (!allowMoneybird || soort === "reparatie_ophalen" || productenNogNietBekend) {
+      if (moneybirdInvoiceId) {
+        try {
+          await deleteReparatieSalesInvoice({
+            orderId,
+            invoiceId: moneybirdInvoiceId,
+          });
+        } catch (e) {
+          console.error("[reparaties] moneybird delete:", e);
+        }
       }
       moneybirdInvoiceId = null;
-    } else {
+    } else if (soort !== "reparatie_terugbrengen") {
+      // Concept bijwerken (deur/winkel). Terugbrengen: handmatig laten.
       const { first, last } = splitName(naam);
       try {
         const inv = await upsertReparatieSalesInvoice({
@@ -1096,12 +1023,14 @@ export async function PATCH(request: NextRequest) {
       .update({ moneybird_invoice_id: moneybirdInvoiceId })
       .eq("id", orderId);
 
-    // Aan huis: reserveringen syncen bij bekende producten; anders vrijgeven.
-    // Terugbrengen/ophalen: geen open reservering (terugbrengen schreef al af).
+    // Reserveringen syncen (deur/winkel); anders vrijgeven.
     try {
       const { reserveInventoryForReparatieOrder, clearReservationsForOrder } =
         await import("@/lib/inventory-reservations");
-      if (soort === "reparatie_deur" && !productenNogNietBekend) {
+      if (
+        (soort === "reparatie_deur" || soort === "reparatie_winkel") &&
+        !productenNogNietBekend
+      ) {
         await reserveInventoryForReparatieOrder(
           supabase,
           ownerEmail,
@@ -1110,7 +1039,7 @@ export async function PATCH(request: NextRequest) {
           reparatieLineItemsForInventoryDeduction(lineItems),
           { customerName: naam, customerPhone: e164 || telefoon || null }
         );
-      } else {
+      } else if (soort !== "reparatie_terugbrengen") {
         await clearReservationsForOrder(
           supabase,
           ownerEmail,

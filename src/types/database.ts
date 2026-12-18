@@ -62,6 +62,10 @@ export interface Order {
   link_aankoopbewijs: string | null;
   /** Publieke URL Moneybird-factuur-PDF (bezorgde niet-MP orders). */
   link_factuur?: string | null;
+  /** PDF van eigen-risico-factuur (verzekeringsorders met ER). */
+  link_factuur_eigen_risico?: string | null;
+  /** Moneybird-id eigen-risico-factuur. */
+  moneybird_eigen_risico_invoice_id?: string | null;
   /** MP-order zonder garantie → geen aankoopbewijs. */
   geen_garantie?: boolean | null;
   route_nummer?: number | null;
@@ -82,6 +86,8 @@ export interface Order {
   opgehaald_door?: string | null;
   /** Terugbreng-order → bron-ophalen. */
   gekoppeld_ophalen_order_id?: string | null;
+  /** Terugbrengen waarbij de fiets ook is opgehaald (ophalen + terugbrengen). */
+  fiets_ook_opgehaald?: boolean | null;
   /** Moneybird estimate (interne id). */
   moneybird_estimate_id?: string | null;
   /** Offertenummer (bijv. 2026-0001). */
@@ -109,6 +115,8 @@ export interface Order {
   eigen_risico_bedrag?: number | null;
   /** Of de klant (deels) garantie heeft: ja | nee | onbekend. */
   klant_heeft_garantie?: "ja" | "nee" | "onbekend" | null;
+  /** Optioneel: waarom geen garantie (bij klant_heeft_garantie=nee). */
+  garantie_niet_reden?: string | null;
   /** Meegenomen sleutels/NFC bij ophaal (alleen "Ja"-items; id + aantal 1|2). */
   ophalen_meegenomen_json?:
     | Array<{ id: string; aantal: 1 | 2 } | string>

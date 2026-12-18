@@ -94,6 +94,8 @@ type WinkelOrder = {
   eigen_risico_pct?: number | string | null;
   eigen_risico_bedrag?: number | string | null;
   klant_heeft_garantie?: string | null;
+  garantie_niet_reden?: string | null;
+  ophalen_afgehandeld_via?: string | null;
   ophalen_meegenomen_json?: unknown;
   voorrij_bedrag?: number | string | null;
   aangemaakt_door?: string | null;
@@ -132,6 +134,7 @@ type DraftRegel = {
   onderdelen: DraftOnderdeel[];
   arbeid_uren: string;
   garantie?: boolean;
+  verzekering?: boolean;
 };
 
 type VervolgStep = "keuze" | "terugbrengen" | "winkelafhaal";
@@ -141,9 +144,17 @@ function mkKey() {
 }
 
 /** Zet opgeslagen aanmaak-regels om naar bewerkbare Vervolg-drafts. */
+function storedArbeidVerzekering(raw: unknown): boolean {
+  const parsed = parseStoredReparatieRegels(raw);
+  const withFlag = parsed.find((r) => r.arbeid_onder_verzekering != null);
+  if (withFlag) return Boolean(withFlag.arbeid_onder_verzekering);
+  return false;
+}
+
 function storedToDraft(raw: unknown): DraftRegel[] {
   return parseStoredReparatieRegels(raw).map((r) => {
     const onderGarantie = Boolean(r.onder_garantie);
+    const onderVerzekering = Boolean(r.onder_verzekering);
     const onderdelenRaw =
       Array.isArray(r.onderdelen) && r.onderdelen.length > 0
         ? r.onderdelen
@@ -162,6 +173,7 @@ function storedToDraft(raw: unknown): DraftRegel[] {
       standaard_id: r.standaard_id ?? undefined,
       naam: r.naam,
       garantie: onderGarantie,
+      verzekering: onderVerzekering,
       onderdelen: onderdelenRaw.map((o) => {
         const prijs = Number(o.prijs_incl ?? 0) || 0;
         const voor =
@@ -531,6 +543,9 @@ function GegevensDialog({
   const [garantieStatus, setGarantieStatus] = useState<GarantieStatus>(() =>
     parseGarantieStatus(order.klant_heeft_garantie)
   );
+  const [garantieNietReden, setGarantieNietReden] = useState(
+    String(order.garantie_niet_reden ?? "")
+  );
   const [verzekering, setVerzekering] = useState<VerzekeringValues>(() =>
     verzekeringFromOrder(order)
   );
@@ -540,9 +555,11 @@ function GegevensDialog({
 
   useEffect(() => {
     setGarantieStatus(parseGarantieStatus(order.klant_heeft_garantie));
+    setGarantieNietReden(String(order.garantie_niet_reden ?? ""));
     setVerzekering(verzekeringFromOrder(order));
   }, [
     order.klant_heeft_garantie,
+    order.garantie_niet_reden,
     order.vergoeding_via_verzekering,
     order.via_ons_verzekerd,
     order.eigen_risico_pct,
@@ -560,6 +577,8 @@ function GegevensDialog({
         volledig_adres: adres.trim() || null,
         model: model.trim() || null,
         klant_heeft_garantie: garantieStatus,
+        garantie_niet_reden:
+          garantieStatus === "nee" ? garantieNietReden.trim() || null : null,
         ...verzekeringToPatch(verzekering, totaal),
       });
       onClose();
@@ -637,7 +656,12 @@ function GegevensDialog({
         <div className="rounded-xl border border-koopje-black/10 bg-white p-3">
           <GarantieStatusOnly
             status={garantieStatus}
-            onStatusChange={setGarantieStatus}
+            onStatusChange={(next) => {
+              setGarantieStatus(next);
+              if (next !== "nee") setGarantieNietReden("");
+            }}
+            nietReden={garantieNietReden}
+            onNietRedenChange={setGarantieNietReden}
           />
           <p className="mt-2 text-xs text-koopje-black/45">
             Per productregel garantie zet je in de productenkolom.
@@ -673,13 +697,16 @@ function VervolgModal({
   standaard,
   onClose,
   onDone,
+  initialStep = "keuze",
 }: {
   order: WinkelOrder;
   standaard: ReparatieStandaardItem[];
   onClose: () => void;
   onDone: (message: string) => void;
+  /** Bijv. "terugbrengen" vanuit Winkelafhaal → Toch terugbrengen. */
+  initialStep?: VervolgStep;
 }) {
-  const [step, setStep] = useState<VervolgStep>("keuze");
+  const [step, setStep] = useState<VervolgStep>(initialStep);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [regels, setRegels] = useState<DraftRegel[]>(() =>
@@ -716,8 +743,14 @@ function VervolgModal({
   const [garantieStatus, setGarantieStatus] = useState<GarantieStatus>(() =>
     parseGarantieStatus(order.klant_heeft_garantie)
   );
+  const [garantieNietReden, setGarantieNietReden] = useState(
+    String(order.garantie_niet_reden ?? "")
+  );
   const [arbeidGarantie, setArbeidGarantie] = useState(false);
   const [arbeidPrijsOrig, setArbeidPrijsOrig] = useState<string | null>(null);
+  const [arbeidVerzekering, setArbeidVerzekering] = useState(() =>
+    storedArbeidVerzekering(order.reparatie_regels_json)
+  );
 
   const factuurSoort: ReparatieSoort =
     step === "winkelafhaal" ? "reparatie_ophalen" : "reparatie_terugbrengen";
@@ -765,7 +798,7 @@ function VervolgModal({
       : NaN;
   const showVerzekeringSplit =
     Boolean(verzekeringPatch.vergoeding_via_verzekering) &&
-    betaalwijze === "factuur" &&
+    (step === "winkelafhaal" || betaalwijze === "factuur") &&
     Number.isFinite(eigenRisicoPctNum) &&
     totaal > 0;
 
@@ -853,6 +886,7 @@ function VervolgModal({
 
   function handleGarantieStatusChange(next: GarantieStatus) {
     setGarantieStatus(next);
+    if (next !== "nee") setGarantieNietReden("");
     if (next !== "ja") {
       setRegels((prev) =>
         prev.map((r) => ({
@@ -889,6 +923,55 @@ function VervolgModal({
                   .filter(Boolean)
                   .join(" + ") || r.naam,
           garantie: Boolean(r.garantie),
+        })),
+    [regels]
+  );
+
+  function applyRegelVerzekering(key: string, on: boolean) {
+    setRegels((prev) =>
+      prev.map((r) =>
+        r.key === key ? { ...r, verzekering: on } : r
+      )
+    );
+  }
+
+  function applyArbeidVerzekering(on: boolean) {
+    setArbeidVerzekering(on);
+  }
+
+  function applyVerzekeringAlles() {
+    const allOn =
+      regels.every((r) => Boolean(r.verzekering)) && arbeidVerzekering;
+    const next = !allOn;
+    setRegels((prev) => prev.map((r) => ({ ...r, verzekering: next })));
+    setArbeidVerzekering(next);
+  }
+
+  function handleVerzekeringChange(next: VerzekeringValues) {
+    setVerzekeringState(next);
+    if (!next.vergoeding) {
+      setRegels((prev) => prev.map((r) => ({ ...r, verzekering: false })));
+      setArbeidVerzekering(false);
+    }
+  }
+
+  const verzekeringRegelToggles = useMemo(
+    () =>
+      regels
+        .filter((r) => {
+          if (r.mode === "vrij") return Boolean(r.naam.trim());
+          return r.onderdelen.some((o) => o.naam.trim());
+        })
+        .map((r) => ({
+          key: r.key,
+          label:
+            r.mode === "vrij"
+              ? r.naam.trim()
+              : r.onderdelen
+                  .map((o) => o.naam.trim())
+                  .filter(Boolean)
+                  .join(" + ") || r.naam,
+          verzekering: Boolean(r.verzekering),
         })),
     [regels]
   );
@@ -1005,9 +1088,13 @@ function VervolgModal({
     const arbeidUren = arbeidUrenFromPrijsIncl(
       arbeidGarantie ? 0 : arbeidBedragParsed
     );
+    const vergoeding = Boolean(verzekeringPatch.vergoeding_via_verzekering);
     return regels.map((r, i) => {
       const uren = i === 0 ? arbeidUren : 0;
       const onderGarantie = Boolean(r.garantie);
+      const onderVerzekering = vergoeding ? Boolean(r.verzekering) : null;
+      const arbeidOnderVerzekering =
+        vergoeding && i === 0 ? Boolean(arbeidVerzekering) : null;
       const mapOnderdeel = (o: DraftOnderdeel) => {
         const prijs = parseFloat(o.prijs_incl.replace(",", ".")) || 0;
         const voor =
@@ -1042,6 +1129,8 @@ function VervolgModal({
           onderdelen: [mapped],
           arbeid_uren: uren,
           onder_garantie: onderGarantie || null,
+          onder_verzekering: onderVerzekering,
+          arbeid_onder_verzekering: arbeidOnderVerzekering,
         };
       }
       const onderdelen = r.onderdelen
@@ -1057,6 +1146,8 @@ function VervolgModal({
           onderdelen,
           arbeid_uren: uren,
           onder_garantie: onderGarantie || null,
+          onder_verzekering: onderVerzekering,
+          arbeid_onder_verzekering: arbeidOnderVerzekering,
         };
       }
       const first = onderdelen[0];
@@ -1070,17 +1161,25 @@ function VervolgModal({
         onderdelen,
         arbeid_uren: uren,
         onder_garantie: onderGarantie || null,
+        onder_verzekering: onderVerzekering,
+        arbeid_onder_verzekering: arbeidOnderVerzekering,
       };
     });
   }
 
+  const fromOpenWinkelafhaal =
+    String(order.ophalen_afgehandeld_via ?? "") === "winkelafhaal";
+
   function meegenomenTerugOk() {
+    if (fromOpenWinkelafhaal) return true;
     return meegenomenItems.every((e) => Boolean(meegenomenTerug[e.id]));
   }
 
   function insuranceBody(): Record<string, unknown> {
     const base: Record<string, unknown> = {
       klant_heeft_garantie: garantieStatus,
+      garantie_niet_reden:
+        garantieStatus === "nee" ? garantieNietReden.trim() || null : null,
     };
     if (!verzekeringPatch.vergoeding_via_verzekering) return base;
     if (verzekeringState.viaOns == null) {
@@ -1096,6 +1195,13 @@ function VervolgModal({
     ) {
       throw new Error("Vul het eigen risico in (% of €).");
     }
+    const anyInsured =
+      arbeidVerzekering || regels.some((r) => Boolean(r.verzekering));
+    if (!anyInsured) {
+      throw new Error(
+        "Vink minstens één product (of arbeid) aan onder verzekering."
+      );
+    }
     return {
       ...base,
       vergoeding_via_verzekering: true,
@@ -1105,8 +1211,10 @@ function VervolgModal({
     };
   }
 
-  function validateFactuurForm() {
-    if (!betaalwijze) throw new Error("Kies contant of factuur.");
+  function validateFactuurForm(opts?: { requireBetaalwijze?: boolean }) {
+    if (opts?.requireBetaalwijze !== false && !betaalwijze) {
+      throw new Error("Kies contant of factuur.");
+    }
     if (!aangemaaktDoor) throw new Error("Kies wie deze order aanmaakt.");
     if (!model.trim()) throw new Error("Vul het model in.");
     if (regels.length === 0) throw new Error("Voeg minstens één factuurregel toe.");
@@ -1171,7 +1279,7 @@ function VervolgModal({
     setSaving(true);
     setError(null);
     try {
-      validateFactuurForm();
+      validateFactuurForm({ requireBetaalwijze: false });
       const extra = insuranceBody();
       const res = await fetch(
         `/api/reparaties/winkelreparaties/${order.id}/winkelafhaal`,
@@ -1179,7 +1287,6 @@ function VervolgModal({
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
-            betaalwijze,
             aangemaakt_door: aangemaaktDoor,
             model: model.trim(),
             achtergrondverhaal,
@@ -1198,9 +1305,7 @@ function VervolgModal({
         throw new Error(apiErrorMessage(data, res.status, "Afronden mislukt"));
       }
       onDone(
-        betaalwijze === "contant"
-          ? "Contante winkelafhaal staat bij Winkelafhaal orders — rond daar af met Cash betaling afronden."
-          : "Conceptfactuur aangemaakt. Order staat bij Winkelafhaal orders — daar kun je later Factureer & verstuur gebruiken."
+        "Conceptfactuur bijgewerkt. Order staat bij Winkelafhaal orders — daar kies je cash, factuur verzenden of toch terugbrengen."
       );
     } catch (e) {
       setError(e instanceof Error ? e.message : "Afronden mislukt");
@@ -1254,7 +1359,7 @@ function VervolgModal({
           >
             Ophalen in winkel (winkelafhaal)
             <span className="mt-0.5 block text-xs font-normal text-koopje-black/55">
-              Producten invoeren; factuur of contant
+              Producten + conceptfactuur; betaling later bij Winkelafhaal orders
             </span>
           </button>
         </div>
@@ -1264,10 +1369,8 @@ function VervolgModal({
         <div className="space-y-5">
           <p className="text-sm text-koopje-black/60">
             {step === "terugbrengen"
-              ? "Nieuwe terugbreng-order (gaat naar ritjes vandaag)."
-              : betaalwijze === "contant"
-                ? "Producten invoeren voor voorraad; geen factuur of offerte."
-                : "Conceptofferte aanmaken; order gaat naar bezorgde orders."}
+              ? "Nieuwe terugbreng-order (gaat naar ritjes vandaag). Kies of de conceptfactuur wordt verzonden of gewist (contant)."
+              : "Producten invoeren en conceptfactuur bijwerken. Contant of factuur kies je later bij Winkelafhaal orders."}
           </p>
 
           <label className="block text-sm">
@@ -1279,28 +1382,30 @@ function VervolgModal({
             />
           </label>
 
-          <fieldset className="space-y-2">
-            <legend className="text-sm font-medium">Betaling</legend>
-            <label className="mr-4 inline-flex items-center gap-2 text-sm">
-              <input
-                type="radio"
-                checked={betaalwijze === "factuur"}
-                onChange={() => setBetaalwijze("factuur")}
-              />
-              Factuur
-            </label>
-            <label className="inline-flex items-center gap-2 text-sm">
-              <input
-                type="radio"
-                checked={betaalwijze === "contant"}
-                onChange={() => {
-                  setBetaalwijze("contant");
-                  setVerzekeringState(emptyVerzekering());
-                }}
-              />
-              Contant (geen factuur, wel voorraad afschrijven)
-            </label>
-          </fieldset>
+          {step === "terugbrengen" && (
+            <fieldset className="space-y-2">
+              <legend className="text-sm font-medium">Betaling</legend>
+              <label className="mr-4 inline-flex items-center gap-2 text-sm">
+                <input
+                  type="radio"
+                  checked={betaalwijze === "factuur"}
+                  onChange={() => setBetaalwijze("factuur")}
+                />
+                Factuur (conceptfactuur verzenden)
+              </label>
+              <label className="inline-flex items-center gap-2 text-sm">
+                <input
+                  type="radio"
+                  checked={betaalwijze === "contant"}
+                  onChange={() => {
+                    setBetaalwijze("contant");
+                    setVerzekeringState(emptyVerzekering());
+                  }}
+                />
+                Contant (concept wissen, voorraad afschrijven)
+              </label>
+            </fieldset>
+          )}
 
           <OrderMedewerkerPicker value={aangemaaktDoor} onChange={setAangemaaktDoor} />
 
@@ -1670,7 +1775,7 @@ function VervolgModal({
             </div>
           </section>
 
-          {meegenomenItems.length > 0 && (
+          {meegenomenItems.length > 0 && !fromOpenWinkelafhaal && (
             <section className="space-y-3 rounded-xl border border-koopje-black/10 p-4">
               <h3 className="text-sm font-medium text-koopje-black">
                 {step === "terugbrengen"
@@ -1715,6 +1820,8 @@ function VervolgModal({
             <GarantieFields
               status={garantieStatus}
               onStatusChange={handleGarantieStatusChange}
+              nietReden={garantieNietReden}
+              onNietRedenChange={setGarantieNietReden}
               regels={garantieRegelToggles}
               onToggleRegel={applyRegelGarantie}
               onToggleAlles={applyGarantieAlles}
@@ -1726,16 +1833,23 @@ function VervolgModal({
             />
           </section>
 
-          {betaalwijze === "factuur" && (
+          {(step === "winkelafhaal" || betaalwijze === "factuur") && (
             <section className="space-y-3 rounded-xl border border-koopje-black/10 bg-stone-50/40 p-4">
               <h3 className="text-sm font-medium text-koopje-black">
                 Vergoeding via verzekering
               </h3>
               <VerzekeringFields
                 value={verzekeringState}
-                onChange={setVerzekeringState}
+                onChange={handleVerzekeringChange}
                 totaal={totaal}
                 compact
+                regels={verzekeringRegelToggles}
+                onToggleRegel={applyRegelVerzekering}
+                onToggleAlles={applyVerzekeringAlles}
+                arbeidVerzekering={arbeidVerzekering}
+                onToggleArbeid={
+                  regels.length > 0 ? applyArbeidVerzekering : undefined
+                }
               />
             </section>
           )}
@@ -1755,9 +1869,7 @@ function VervolgModal({
                 ? "Bezig…"
                 : step === "terugbrengen"
                   ? "Terugbreng-order aanmaken"
-                  : betaalwijze === "contant"
-                    ? "Winkelafhaal contant afronden"
-                    : "Winkelafhaal afronden + offerte"}
+                  : "Naar Winkelafhaal orders"}
             </button>
             <button
               type="button"
@@ -1792,6 +1904,8 @@ function WinkelreparatiesPage() {
   const [gegevensOrder, setGegevensOrder] = useState<WinkelOrder | null>(null);
   const [notesOrder, setNotesOrder] = useState<WinkelOrder | null>(null);
   const [vervolgOrder, setVervolgOrder] = useState<WinkelOrder | null>(null);
+  const [vervolgInitialStep, setVervolgInitialStep] =
+    useState<VervolgStep>("keuze");
   const [productenOrder, setProductenOrder] = useState<WinkelOrder | null>(null);
   const [productenStartOfferte, setProductenStartOfferte] = useState(false);
   const [busyId, setBusyId] = useState<string | null>(null);
@@ -1937,7 +2051,7 @@ function WinkelreparatiesPage() {
   async function afrondenCashWinkelafhaal(id: string) {
     if (
       !window.confirm(
-        "Cash betaling afronden? Voorraad van de opgeslagen producten wordt afgeschreven."
+        "Cash betaling afronden? Conceptfactuur wordt gewist en voorraad/reserveringen worden afgeschreven."
       )
     ) {
       return;
@@ -1961,27 +2075,23 @@ function WinkelreparatiesPage() {
     }
   }
 
-  async function heropenVoorTerugbrengen(id: string) {
-    if (
-      !window.confirm(
-        "Conceptfactuur/offerte wissen en order terugzetten naar winkelreparaties? Daarna kun je de status op Klaar zetten en een vervolg kiezen."
-      )
-    ) {
-      return;
-    }
+  async function openTerugbrengenVanuitWinkelafhaal(id: string) {
     setBusyId(id);
     setError(null);
-    setSuccessMsg(null);
     try {
-      const res = await fetch(`/api/reparaties/ophaal-orders/${id}/heropen`, {
-        method: "POST",
+      const res = await fetch(`/api/reparaties/ophaal-orders/${id}`, {
+        cache: "no-store",
       });
       const data = await res.json().catch(() => ({}));
-      if (!res.ok) throw new Error(data.error || "Heropenen mislukt");
-      setSuccessMsg("Order staat weer bij winkelreparaties.");
-      await load();
+      if (!res.ok) throw new Error(data.error || "Order laden mislukt");
+      const order = data.order as WinkelOrder;
+      if (!order?.id) throw new Error("Order laden mislukt");
+      setVervolgInitialStep("terugbrengen");
+      setVervolgOrder(order);
     } catch (e) {
-      setError(e instanceof Error ? e.message : "Heropenen mislukt");
+      setError(
+        e instanceof Error ? e.message : "Terugbrengen openen mislukt"
+      );
     } finally {
       setBusyId(null);
     }
@@ -2210,7 +2320,10 @@ function WinkelreparatiesPage() {
                             <button
                               type="button"
                               title="Vervolg kiezen"
-                              onClick={() => setVervolgOrder(order)}
+                              onClick={() => {
+                                setVervolgInitialStep("keuze");
+                                setVervolgOrder(order);
+                              }}
                               className="rounded-lg bg-koopje-orange px-3 py-1.5 text-sm font-medium text-white hover:bg-koopje-orange/90"
                             >
                               Vervolg
@@ -2242,9 +2355,8 @@ function WinkelreparatiesPage() {
                 Winkelafhaal orders
               </h2>
               <p className="mt-1 text-sm text-koopje-black/55">
-                Nog niet afgerond — factureer &amp; verstuur, cash afronden, of
-                zet terug naar winkelreparaties als de fiets toch moet worden
-                teruggebracht.
+                Nog niet afgerond — cash afronden (concept wissen), factuur
+                verzenden, of toch terugbrengen (zelfde flow als vervolg).
               </p>
             </div>
             {loading ? null : recent.length === 0 ? (
@@ -2257,11 +2369,7 @@ function WinkelreparatiesPage() {
               </p>
             ) : (
               <ul className="divide-y divide-koopje-black/10 rounded-xl border border-stone-200">
-                {filteredRecent.map((o) => {
-                  const isContant =
-                    String(o.reparatie_betaalwijze ?? "").toLowerCase() ===
-                    "contant";
-                  return (
+                {filteredRecent.map((o) => (
                   <li
                     key={o.id}
                     className="flex flex-col gap-3 px-4 py-3 sm:flex-row sm:items-start sm:justify-between"
@@ -2279,50 +2387,46 @@ function WinkelreparatiesPage() {
                         {o.producten || "—"}
                       </p>
                       <p className="mt-1 text-xs text-koopje-black/50">
-                        {isContant
-                          ? "Contant"
+                        {o.moneybird_invoice_id
+                          ? "Conceptfactuur open"
                           : o.moneybird_estimate_number?.trim()
                             ? `Offerte: ${o.moneybird_estimate_number.trim()}`
-                            : o.moneybird_invoice_id
-                              ? "Conceptfactuur open"
-                              : "Factuur"}
+                            : "Nog geen conceptfactuur"}
                         {asNumber(o.bestelling_totaal_prijs) != null
                           ? ` · ${formatKlantOrderPrijs(asNumber(o.bestelling_totaal_prijs))}`
                           : ""}
                       </p>
                     </div>
                     <div className="flex shrink-0 flex-wrap gap-2">
-                      {isContant ? (
-                        <button
-                          type="button"
-                          disabled={busyId === o.id}
-                          onClick={() => void afrondenCashWinkelafhaal(o.id)}
-                          className="rounded-lg bg-koopje-orange px-3 py-1.5 text-sm font-medium text-white hover:bg-koopje-orange/90 disabled:opacity-60"
-                        >
-                          {busyId === o.id ? "Bezig…" : "Cash betaling afronden"}
-                        </button>
-                      ) : (
-                        <button
-                          type="button"
-                          disabled={busyId === o.id}
-                          onClick={() => void factureerWinkelafhaal(o.id)}
-                          className="rounded-lg bg-koopje-orange px-3 py-1.5 text-sm font-medium text-white hover:bg-koopje-orange/90 disabled:opacity-60"
-                        >
-                          {busyId === o.id ? "Bezig…" : "Factureer & verstuur"}
-                        </button>
-                      )}
                       <button
                         type="button"
                         disabled={busyId === o.id}
-                        onClick={() => void heropenVoorTerugbrengen(o.id)}
+                        onClick={() => void afrondenCashWinkelafhaal(o.id)}
+                        className="rounded-lg border border-koopje-black/20 bg-white px-3 py-1.5 text-sm text-koopje-black hover:border-koopje-orange disabled:opacity-60"
+                      >
+                        {busyId === o.id ? "Bezig…" : "Cash betaling afronden"}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={busyId === o.id}
+                        onClick={() => void factureerWinkelafhaal(o.id)}
+                        className="rounded-lg bg-koopje-orange px-3 py-1.5 text-sm font-medium text-white hover:bg-koopje-orange/90 disabled:opacity-60"
+                      >
+                        {busyId === o.id ? "Bezig…" : "Factuur verzenden"}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={busyId === o.id}
+                        onClick={() =>
+                          void openTerugbrengenVanuitWinkelafhaal(o.id)
+                        }
                         className="rounded-lg border border-koopje-black/20 bg-white px-3 py-1.5 text-sm text-koopje-black hover:border-koopje-orange disabled:opacity-60"
                       >
                         Toch terugbrengen
                       </button>
                     </div>
                   </li>
-                  );
-                })}
+                ))}
               </ul>
             )}
           </section>
@@ -2386,12 +2490,17 @@ function WinkelreparatiesPage() {
 
       {vervolgOrder && (
         <VervolgModal
-          key={vervolgOrder.id}
+          key={`${vervolgOrder.id}-${vervolgInitialStep}`}
           order={vervolgOrder}
           standaard={standaard}
-          onClose={() => setVervolgOrder(null)}
+          initialStep={vervolgInitialStep}
+          onClose={() => {
+            setVervolgOrder(null);
+            setVervolgInitialStep("keuze");
+          }}
           onDone={(message) => {
             setVervolgOrder(null);
+            setVervolgInitialStep("keuze");
             setSuccessMsg(message);
             void load();
           }}

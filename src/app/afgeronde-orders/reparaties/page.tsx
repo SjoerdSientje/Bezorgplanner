@@ -5,7 +5,7 @@ import Link from "next/link";
 import Header from "@/components/Header";
 import { formatKlantOrderPrijs } from "@/lib/klant-orderhistorie-shared";
 import { matchesSearchQuery } from "@/lib/search-match";
-import { reparatieSoortLabel, type ReparatieSoort } from "@/lib/reparaties";
+import { reparatieOrderTypeLabel } from "@/lib/reparaties";
 
 type AfgerondeOrder = {
   id: string;
@@ -16,21 +16,10 @@ type AfgerondeOrder = {
   bestelling_totaal_prijs: number | null;
   afgerond_at: string | null;
   datum: string | null;
+  achtergrondverhaal?: string | null;
+  fiets_ook_opgehaald?: boolean | null;
+  gekoppeld_ophalen_order_id?: string | null;
 };
-
-const SOORTEN = new Set<ReparatieSoort>([
-  "reparatie_deur",
-  "reparatie_ophalen",
-  "reparatie_terugbrengen",
-  "reparatie_winkel",
-]);
-
-function typeLabel(type: string): string {
-  if (SOORTEN.has(type as ReparatieSoort)) {
-    return reparatieSoortLabel(type as ReparatieSoort);
-  }
-  return type || "—";
-}
 
 function formatDatum(iso: string | null | undefined): string {
   const raw = String(iso ?? "").trim();
@@ -63,6 +52,7 @@ export default function AfgerondeReparatiesPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [naamZoek, setNaamZoek] = useState("");
+  const [expandedId, setExpandedId] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -168,34 +158,71 @@ export default function AfgerondeReparatiesPage() {
                     <th className="px-3 py-2">Naam</th>
                     <th className="px-3 py-2">Type</th>
                     <th className="px-3 py-2">Producten</th>
+                    <th className="px-3 py-2">Achtergrond</th>
                     <th className="px-3 py-2 text-right">Totaal</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-stone-200">
-                  {filteredOrders.map((order) => (
-                    <tr key={order.id} className="bg-white align-top">
-                      <td className="whitespace-nowrap px-3 py-2 text-koopje-black">
-                        {formatDatum(order.afgerond_at || order.datum)}
-                      </td>
-                      <td className="whitespace-nowrap px-3 py-2 text-koopje-black">
-                        {order.order_nummer || "—"}
-                      </td>
-                      <td className="px-3 py-2 text-koopje-black">
-                        {order.naam || "—"}
-                      </td>
-                      <td className="whitespace-nowrap px-3 py-2 text-koopje-black">
-                        {typeLabel(order.type)}
-                      </td>
-                      <td className="max-w-xs px-3 py-2 text-koopje-black/80">
-                        <span className="line-clamp-3 whitespace-pre-wrap">
-                          {order.producten?.trim() || "—"}
-                        </span>
-                      </td>
-                      <td className="whitespace-nowrap px-3 py-2 text-right tabular-nums text-koopje-black">
-                        {formatKlantOrderPrijs(totaalNumber(order.bestelling_totaal_prijs))}
-                      </td>
-                    </tr>
-                  ))}
+                  {filteredOrders.map((order) => {
+                    const achtergrond = String(
+                      order.achtergrondverhaal ?? ""
+                    ).trim();
+                    const isOpen = expandedId === order.id;
+                    return (
+                      <tr key={order.id} className="bg-white align-top">
+                        <td className="whitespace-nowrap px-3 py-2 text-koopje-black">
+                          {formatDatum(order.afgerond_at || order.datum)}
+                        </td>
+                        <td className="whitespace-nowrap px-3 py-2 text-koopje-black">
+                          {order.order_nummer || "—"}
+                        </td>
+                        <td className="px-3 py-2 text-koopje-black">
+                          {order.naam || "—"}
+                        </td>
+                        <td className="whitespace-nowrap px-3 py-2 text-koopje-black">
+                          {reparatieOrderTypeLabel(order)}
+                        </td>
+                        <td className="max-w-xs px-3 py-2 text-koopje-black/80">
+                          <span className="line-clamp-3 whitespace-pre-wrap">
+                            {order.producten?.trim() || "—"}
+                          </span>
+                        </td>
+                        <td className="max-w-sm px-3 py-2 text-koopje-black/80">
+                          {!achtergrond ? (
+                            <span className="text-koopje-black/40">—</span>
+                          ) : (
+                            <div>
+                              <span
+                                className={
+                                  isOpen
+                                    ? "whitespace-pre-wrap"
+                                    : "line-clamp-2 whitespace-pre-wrap"
+                                }
+                              >
+                                {achtergrond}
+                              </span>
+                              {achtergrond.length > 80 && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setExpandedId(isOpen ? null : order.id)
+                                  }
+                                  className="mt-1 block text-xs font-medium text-koopje-orange hover:underline"
+                                >
+                                  {isOpen ? "Minder" : "Meer"}
+                                </button>
+                              )}
+                            </div>
+                          )}
+                        </td>
+                        <td className="whitespace-nowrap px-3 py-2 text-right tabular-nums text-koopje-black">
+                          {formatKlantOrderPrijs(
+                            totaalNumber(order.bestelling_totaal_prijs)
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
             </div>

@@ -147,6 +147,65 @@ export async function attachMoneybirdFactuurForOrder(
   return { link, invoiceId };
 }
 
+/**
+ * PDF van de eigen-risico-factuur ophalen en opslaan op
+ * link_factuur_eigen_risico (+ optioneel moneybird_eigen_risico_invoice_id).
+ */
+export async function attachEigenRisicoFactuurForOrder(
+  supabase: SupabaseClient,
+  order: {
+    id: string;
+    order_nummer?: string | null;
+    moneybird_eigen_risico_invoice_id?: string | null;
+    link_factuur_eigen_risico?: string | null;
+  },
+  invoiceIdRaw: string,
+  options?: { force?: boolean }
+): Promise<{ link: string | null; invoiceId: string | null; skipped?: string }> {
+  if (!isMoneybirdConfigured()) {
+    return { link: null, invoiceId: null, skipped: "not_configured" };
+  }
+  const invoiceId = String(invoiceIdRaw ?? "").trim();
+  if (!invoiceId) {
+    return { link: null, invoiceId: null, skipped: "no_invoice" };
+  }
+
+  const existingLink = String(order.link_factuur_eigen_risico ?? "").trim();
+  if (existingLink && !options?.force) {
+    return {
+      link: existingLink,
+      invoiceId:
+        String(order.moneybird_eigen_risico_invoice_id ?? "").trim() ||
+        invoiceId,
+      skipped: "already_attached",
+    };
+  }
+
+  const pdf = await downloadSalesInvoicePdf(invoiceId);
+  const link = await uploadFactuurPdf(
+    supabase,
+    String(order.id),
+    `${String(order.order_nummer ?? order.id).trim() || order.id}-ER`,
+    pdf
+  );
+
+  const patch: Record<string, unknown> = {
+    link_factuur_eigen_risico: link,
+    moneybird_eigen_risico_invoice_id: invoiceId,
+  };
+  const { error } = await supabase.from("orders").update(patch).eq("id", order.id);
+  if (error) {
+    if (/link_factuur_eigen_risico|moneybird_eigen_risico/i.test(error.message)) {
+      throw new Error(
+        "Kolom voor eigen-risico-factuur ontbreekt — draai migratie 059_garantie_reden_eigen_risico_factuur.sql."
+      );
+    }
+    throw new Error(`Eigen-risico-factuur opslaan mislukt: ${error.message}`);
+  }
+
+  return { link, invoiceId };
+}
+
 /** Verstuur Moneybird-factuur opnieuw per e-mail (via Moneybird API). */
 export async function sendOrderFactuurByEmail(
   supabase: SupabaseClient,

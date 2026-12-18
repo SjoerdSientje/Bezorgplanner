@@ -399,11 +399,6 @@ export default function ReparatiesGeplandPage() {
 
   async function doSave() {
     if (!edit) return;
-    if (edit.soort !== "reparatie_ophalen" && !edit.betaalwijze) {
-      setError("Kies contant of factuur.");
-      setConfirmOpen(false);
-      return;
-    }
     if (!edit.model.trim()) {
       setError("Vul het model van de fiets in.");
       setConfirmOpen(false);
@@ -482,8 +477,6 @@ export default function ReparatiesGeplandPage() {
         body: JSON.stringify({
           id: edit.id,
           soort: edit.soort,
-          betaalwijze:
-            edit.soort === "reparatie_ophalen" ? "contant" : edit.betaalwijze,
           naam: edit.naam,
           email: edit.email,
           telefoonnummer: edit.telefoonnummer,
@@ -558,10 +551,12 @@ export default function ReparatiesGeplandPage() {
                     <p className="text-sm text-koopje-black/50">{o.volledig_adres}</p>
                     <p className="mt-1 text-xs text-koopje-black/50">
                       {o.type === "reparatie_ophalen"
-                        ? "Geen factuur"
+                        ? "Nog geen factuur"
                         : o.reparatie_betaalwijze === "contant"
                           ? "Contant"
-                          : "Factuur"}
+                          : o.reparatie_betaalwijze === "factuur"
+                            ? "Factuur"
+                            : "Conceptfactuur"}
                       {" · "}€{Number(o.bestelling_totaal_prijs ?? 0).toFixed(2)}
                       {o.producten_nog_niet_bekend ? " · vrije tekst" : ""}
                       {o.fiets_ook_opgehaald ? " · ook opgehaald" : ""}
@@ -608,17 +603,9 @@ export default function ReparatiesGeplandPage() {
                       value={edit.soort}
                       onChange={(e) => {
                         const soort = e.target.value as ReparatieSoort;
-                        const wasOphalen = edit.soort === "reparatie_ophalen";
                         setEdit({
                           ...edit,
                           soort,
-                          // Ophalen: geen factuur. Weg van ophalen → opnieuw kiezen.
-                          betaalwijze:
-                            soort === "reparatie_ophalen"
-                              ? "contant"
-                              : wasOphalen
-                                ? null
-                                : edit.betaalwijze,
                           producten_nog_niet_bekend:
                             soort === "reparatie_deur"
                               ? edit.producten_nog_niet_bekend
@@ -644,30 +631,15 @@ export default function ReparatiesGeplandPage() {
                       <option value="reparatie_terugbrengen">Terugbrengen</option>
                     </select>
                   </label>
-                  {edit.soort !== "reparatie_ophalen" && (
-                    <label className="block">
-                      Betaling *
-                      <select
-                        className="mt-1 w-full rounded border px-2 py-2"
-                        value={edit.betaalwijze ?? ""}
-                        onChange={(e) =>
-                          setEdit({
-                            ...edit,
-                            betaalwijze: e.target.value as ReparatieBetaalwijze,
-                          })
-                        }
-                      >
-                        <option value="" disabled>
-                          Kies contant of factuur…
-                        </option>
-                        <option value="factuur">Factuur</option>
-                        <option value="contant">Contant</option>
-                      </select>
-                    </label>
-                  )}
-                  {edit.soort === "reparatie_ophalen" && (
+                  {edit.soort === "reparatie_ophalen" ? (
                     <p className="rounded-lg bg-stone-50 px-3 py-2 text-xs text-koopje-black/60">
-                      Ophalen-orders krijgen geen factuur.
+                      Ophalen-orders krijgen nog geen factuur; die volgt bij
+                      het vervolg.
+                    </p>
+                  ) : (
+                    <p className="rounded-lg bg-stone-50 px-3 py-2 text-xs text-koopje-black/60">
+                      Conceptfactuur wordt bijgewerkt in Moneybird. Contant of
+                      factuur kies je later bij afronden/vervolg.
                     </p>
                   )}
                   <label className="block">

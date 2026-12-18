@@ -3885,6 +3885,8 @@ export function isMoneybirdReducedVatProductTitle(title: string): boolean {
   if (!n) return false;
   if (/^volledig rijklaar\b/.test(n)) return true;
   if (/^arbeidskosten\b/.test(n)) return true;
+  // Eigen risico (verzekering): altijd 9%, net als arbeid.
+  if (/^eigen risico\b/.test(n)) return true;
   if (n.includes("onderhoudspakket") && /(goud|zilver|brons|bronze)/.test(n)) {
     return true;
   }
@@ -4933,6 +4935,8 @@ export type MoneybirdEstimate = {
   state?: string | null;
   reference?: string | null;
   contact_id?: string | null;
+  /** True = detail.price is al incl. BTW. */
+  prices_are_incl_tax?: boolean | null;
   details?: MoneybirdSalesInvoiceDetail[] | null;
 };
 
@@ -4974,18 +4978,38 @@ export type ReparatieEstimateImport = {
   voorrijIncl: number;
 };
 
-function detailPriceIncl(d: MoneybirdSalesInvoiceDetail): number {
+function detailPriceIncl(
+  d: MoneybirdSalesInvoiceDetail,
+  pricesAreInclTax: boolean
+): number {
   const rawIncl =
     d.total_price_incl_tax_with_discount ?? d.total_price_incl_tax ?? null;
   if (rawIncl != null && String(rawIncl).trim() !== "") {
     const n = parseFloat(String(rawIncl).replace(",", "."));
     if (Number.isFinite(n)) return Math.round(n * 100) / 100;
   }
-  const unitExcl = parseFloat(String(d.price ?? "0").replace(",", ".")) || 0;
-  const qty = Math.max(1, parseFloat(String(d.amount ?? "1").replace(",", ".")) || 1);
+  const unit = parseFloat(String(d.price ?? "0").replace(",", ".")) || 0;
+  const qty = Math.max(
+    1,
+    parseFloat(String(d.amount ?? "1").replace(",", ".")) || 1
+  );
+  // Moneybird-UI offertes: prijs is vaak al incl. — niet nog eens ×1,21.
+  if (pricesAreInclTax) {
+    return Math.round(unit * qty * 100) / 100;
+  }
+  const rawExcl =
+    d.total_price_excl_tax_with_discount ?? d.total_price_excl_tax ?? null;
+  if (rawExcl != null && String(rawExcl).trim() !== "") {
+    const excl = parseFloat(String(rawExcl).replace(",", "."));
+    if (Number.isFinite(excl)) {
+      const title = String(d.description ?? "");
+      const mult = isMoneybirdReducedVatProductTitle(title) ? 1.09 : 1.21;
+      return Math.round(excl * mult * 100) / 100;
+    }
+  }
   const title = String(d.description ?? "");
   const mult = isMoneybirdReducedVatProductTitle(title) ? 1.09 : 1.21;
-  return Math.round(unitExcl * qty * mult * 100) / 100;
+  return Math.round(unit * qty * mult * 100) / 100;
 }
 
 function isArbeidEstimateLine(description: string): boolean {
@@ -5058,13 +5082,15 @@ export async function importReparatieEstimateByNumber(
 ): Promise<ReparatieEstimateImport | null> {
   let estimate = await findMoneybirdEstimateByNumber(nummer);
   if (!estimate?.id) return null;
-  // Zorg voor volledige details (find_by kan soms compact zijn).
-  if (!Array.isArray(estimate.details) || estimate.details.length === 0) {
-    estimate = (await fetchMoneybirdEstimateById(estimate.id)) ?? estimate;
-  }
+  // Altijd volledige estimate ophalen (find_by mist soms totals / tax-flag).
+  estimate = (await fetchMoneybirdEstimateById(estimate.id)) ?? estimate;
 
   const contactId = String(estimate.contact_id ?? "").trim();
   const contact = contactId ? await getMoneybirdContactById(contactId) : null;
+  // Moneybird-administratie werkt vrijwel altijd met incl.-prijzen in de UI.
+  // Alleen als de API expliciet false zet, rekenen we BTW bij (onze eigen
+  // conceptoffertes). Ontbrekende flag → behandel als incl. (geen ×1,21).
+  const pricesAreInclTax = estimate.prices_are_incl_tax !== false;
 
   const lines: ReparatieEstimateImportLine[] = [];
   let arbeidIncl = 0;
@@ -5075,7 +5101,7 @@ export async function importReparatieEstimateByNumber(
     if (!description) continue;
     // Strip eventuele " ( #REP… )" suffix die wij zelf toevoegen
     const clean = description.replace(/\s*\([^)]*#REP[^)]*\)\s*$/i, "").trim();
-    const priceIncl = detailPriceIncl(d);
+    const priceIncl = detailPriceIncl(d, pricesAreInclTax);
     const quantity = Math.max(
       1,
       Math.floor(parseFloat(String(d.amount ?? "1").replace(",", ".")) || 1)

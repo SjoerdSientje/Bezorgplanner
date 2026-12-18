@@ -9,6 +9,9 @@ import {
 type Props = {
   status: GarantieStatus;
   onStatusChange: (next: GarantieStatus) => void;
+  /** Optioneel: waarom geen garantie (alleen bij status=nee). */
+  nietReden?: string;
+  onNietRedenChange?: (next: string) => void;
   /** Factuurregels (ingevuld) — alleen zichtbaar bij status=ja. */
   regels?: GarantieRegelToggle[];
   onToggleRegel?: (key: string, on: boolean) => void;
@@ -20,9 +23,37 @@ type Props = {
   compact?: boolean;
 };
 
+function GarantieNeeRedenField({
+  value,
+  onChange,
+  compact,
+}: {
+  value: string;
+  onChange: (next: string) => void;
+  compact?: boolean;
+}) {
+  return (
+    <label className="mt-2 block text-sm">
+      <span className="font-medium text-koopje-black">
+        Waarom geen garantie?{" "}
+        <span className="font-normal text-koopje-black/45">(optioneel)</span>
+      </span>
+      <textarea
+        rows={compact ? 2 : 3}
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+        placeholder="Bijv. garantie verlopen, zelf veroorzaakt,…"
+        className="mt-1 w-full rounded-xl border border-koopje-black/20 bg-white px-3 py-2 text-sm outline-none focus:border-koopje-orange"
+      />
+    </label>
+  );
+}
+
 export default function GarantieFields({
   status,
   onStatusChange,
+  nietReden = "",
+  onNietRedenChange,
   regels = [],
   onToggleRegel,
   onToggleAlles,
@@ -59,6 +90,13 @@ export default function GarantieFields({
             </button>
           ))}
         </div>
+        {status === "nee" && onNietRedenChange ? (
+          <GarantieNeeRedenField
+            value={nietReden}
+            onChange={onNietRedenChange}
+            compact={compact}
+          />
+        ) : null}
       </div>
 
       {showRegels && (
@@ -135,9 +173,13 @@ export default function GarantieFields({
 export function GarantieStatusOnly({
   status,
   onStatusChange,
+  nietReden = "",
+  onNietRedenChange,
 }: {
   status: GarantieStatus;
   onStatusChange: (next: GarantieStatus) => void;
+  nietReden?: string;
+  onNietRedenChange?: (next: string) => void;
 }) {
   return (
     <div>
@@ -166,6 +208,13 @@ export function GarantieStatusOnly({
           </button>
         ))}
       </div>
+      {status === "nee" && onNietRedenChange ? (
+        <GarantieNeeRedenField
+          value={nietReden}
+          onChange={onNietRedenChange}
+          compact
+        />
+      ) : null}
     </div>
   );
 }

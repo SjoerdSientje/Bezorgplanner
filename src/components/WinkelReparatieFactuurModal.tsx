@@ -61,6 +61,7 @@ export type WinkelFactuurOrder = {
   moneybird_estimate_number?: string | null;
   bestelling_totaal_prijs?: number | string | null;
   klant_heeft_garantie?: string | null;
+  garantie_niet_reden?: string | null;
 };
 
 function reparatieSoortFromOrder(type: string | null | undefined): ReparatieSoort {
@@ -278,6 +279,9 @@ export default function WinkelReparatieFactuurModal({
   const [garantieStatus, setGarantieStatus] = useState<GarantieStatus>(() =>
     parseGarantieStatus(order.klant_heeft_garantie)
   );
+  const [garantieNietReden, setGarantieNietReden] = useState(
+    String(order.garantie_niet_reden ?? "")
+  );
   const [arbeidGarantie, setArbeidGarantie] = useState(false);
   const [arbeidPrijsOrig, setArbeidPrijsOrig] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
@@ -413,6 +417,7 @@ export default function WinkelReparatieFactuurModal({
   function handleGarantieStatusChange(next: GarantieStatus) {
     setEditing(true);
     setGarantieStatus(next);
+    if (next !== "nee") setGarantieNietReden("");
     if (next !== "ja") {
       setRegels((prev) =>
         prev.map((r) => ({
@@ -638,6 +643,10 @@ export default function WinkelReparatieFactuurModal({
           moneybird_estimate_id: estimateId,
           moneybird_estimate_number: estimateNumber,
           klant_heeft_garantie: garantieStatus,
+          garantie_niet_reden:
+            garantieStatus === "nee"
+              ? garantieNietReden.trim() || null
+              : null,
         }),
       });
       const data = await res.json().catch(() => ({}));
@@ -1038,6 +1047,11 @@ export default function WinkelReparatieFactuurModal({
             <GarantieFields
               status={garantieStatus}
               onStatusChange={handleGarantieStatusChange}
+              nietReden={garantieNietReden}
+              onNietRedenChange={(v) => {
+                setEditing(true);
+                setGarantieNietReden(v);
+              }}
               regels={garantieRegelToggles}
               onToggleRegel={applyRegelGarantie}
               onToggleAlles={applyGarantieAlles}

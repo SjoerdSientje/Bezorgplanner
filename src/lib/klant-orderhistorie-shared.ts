@@ -40,8 +40,18 @@ export type KlantOrderHistorieDetail = KlantOrderHistorieSamenvatting & {
   ophalenAfgehandeldVia: string | null;
   /** Alleen reparatie: uitgebreid verhaal. */
   achtergrondverhaal: string | null;
+  /** Reparatie: ja | nee | onbekend. */
+  garantieStatus: string | null;
+  /** Toelichting als garantieStatus=nee. */
+  garantieNietReden: string | null;
+  /** Of de order via verzekering liep. */
+  vergoedingViaVerzekering: boolean;
+  /** Klant via ons verzekerd (alleen bij verzekering). */
+  viaOnsVerzekerd: boolean | null;
   producten: KlantOrderHistorieProduct[];
   linkFactuur: string | null;
+  /** Eigen-risico-factuur (naast verzekeringsfactuur). */
+  linkFactuurEigenRisico: string | null;
   linkAankoopbewijs: string | null;
   /** Moneybird-conceptoffertenummer (winkelafhaal). */
   offerteNummer: string | null;
@@ -125,6 +135,7 @@ export function klantOrderTypeLabel(input: {
   type?: string | null;
   ophalenAfgehandeldVia?: string | null;
   gekoppeldOphalen?: boolean;
+  fietsOokOpgehaald?: boolean;
 }): string {
   const source = String(input.source ?? "").trim().toLowerCase();
   const type = String(input.type ?? "").trim().toLowerCase();
@@ -136,7 +147,10 @@ export function klantOrderTypeLabel(input: {
     return "MP bezorg order";
   }
   if (source === "reparatie") {
-    if (type === "reparatie_terugbrengen" && input.gekoppeldOphalen) {
+    if (
+      type === "reparatie_terugbrengen" &&
+      (input.gekoppeldOphalen || input.fietsOokOpgehaald)
+    ) {
       return "Ophalen + terugbrengen";
     }
     if (type === "reparatie_ophalen" && via === "winkelafhaal") {

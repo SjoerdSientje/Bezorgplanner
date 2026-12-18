@@ -547,6 +547,49 @@ export default function KlantenClient() {
                             </dd>
                           </div>
                         )}
+                        {openOrder.source === "reparatie" && (
+                          <>
+                            <Field
+                              label="Garantie"
+                              value={
+                                openOrder.garantieStatus === "ja"
+                                  ? "Ja"
+                                  : openOrder.garantieStatus === "nee"
+                                    ? "Nee"
+                                    : openOrder.garantieStatus === "onbekend"
+                                      ? "Nog niet bekend"
+                                      : ""
+                              }
+                            />
+                            {openOrder.garantieStatus === "nee" &&
+                              openOrder.garantieNietReden && (
+                                <div className="sm:col-span-2">
+                                  <Field
+                                    label="Waarom geen garantie"
+                                    value={openOrder.garantieNietReden}
+                                  />
+                                </div>
+                              )}
+                            <Field
+                              label="Vergoeding via verzekering"
+                              value={
+                                openOrder.vergoedingViaVerzekering ? "Ja" : "Nee"
+                              }
+                            />
+                            {openOrder.vergoedingViaVerzekering && (
+                              <Field
+                                label="Via ons verzekerd"
+                                value={
+                                  openOrder.viaOnsVerzekerd == null
+                                    ? ""
+                                    : openOrder.viaOnsVerzekerd
+                                      ? "Ja"
+                                      : "Nee"
+                                }
+                              />
+                            )}
+                          </>
+                        )}
                         <div className="sm:col-span-2">
                           <dt className="text-xs font-medium uppercase tracking-wide text-koopje-black/45">
                             Producten
@@ -591,7 +634,19 @@ export default function KlantenClient() {
                                 rel="noopener noreferrer"
                                 className="text-koopje-orange underline-offset-2 hover:underline"
                               >
-                                Factuur openen
+                                {openOrder.linkFactuurEigenRisico
+                                  ? "Verzekeringsfactuur openen"
+                                  : "Factuur openen"}
+                              </a>
+                            )}
+                            {openOrder.linkFactuurEigenRisico && (
+                              <a
+                                href={openOrder.linkFactuurEigenRisico}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="text-koopje-orange underline-offset-2 hover:underline"
+                              >
+                                Eigen-risico-factuur openen
                               </a>
                             )}
                             {openOrder.linkAankoopbewijs && (
@@ -605,6 +660,7 @@ export default function KlantenClient() {
                               </a>
                             )}
                             {!openOrder.linkFactuur &&
+                              !openOrder.linkFactuurEigenRisico &&
                               !openOrder.linkAankoopbewijs && (
                                 <span className="text-koopje-black/45">—</span>
                               )}

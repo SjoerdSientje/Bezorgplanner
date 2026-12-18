@@ -38,6 +38,16 @@ export function garantieGegevensLabel(status: GarantieStatus): string {
   return `Klant heeft (deels) garantie: ${garantieStatusLabel(status)}`;
 }
 
+/** Alleen opslaan bij status=nee; anders wissen. */
+export function normalizeGarantieNietReden(
+  status: GarantieStatus,
+  reden: string | null | undefined
+): string | null {
+  if (status !== "nee") return null;
+  const t = String(reden ?? "").trim();
+  return t || null;
+}
+
 export type GarantieRegelToggle = {
   key: string;
   label: string;
