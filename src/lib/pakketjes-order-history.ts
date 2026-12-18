@@ -109,7 +109,10 @@ export async function upsertCompletedShopifyPakketOrder(
         String(lockRow?.moneybird_invoice_id ?? "").trim() || null;
 
       if (!moneybirdInvoiceId) {
-        const invoice = await findShopifyMainInvoice(shopifyOrderId, supabase);
+        // Alleen goedkoop zoeken — volle draft-scan 429't structureel (zie #6754/#6757).
+        const invoice = await findShopifyMainInvoice(shopifyOrderId, supabase, {
+          cheap: true,
+        });
         moneybirdInvoiceId = String(invoice?.id ?? "").trim() || null;
       }
     } catch (err) {
@@ -170,7 +173,13 @@ export async function upsertCompletedShopifyPakketOrder(
     const { error } = await supabase.from("orders").update(patch).eq("id", existing.id);
     if (error) throw new Error(error.message);
 
-    if (options?.attachFactuur !== false) {
+    const invoiceIdForAttach =
+      moneybirdInvoiceId ||
+      String(existing.moneybird_invoice_id ?? "").trim() ||
+      null;
+    // Zonder bekende factuur-id géén attach: die zoekt opnieuw in MB en 429't.
+    // Missing-invoices-cron + factuur-backfill pakken dit later op.
+    if (options?.attachFactuur !== false && invoiceIdForAttach) {
       try {
         await attachMoneybirdFactuurForOrder(supabase, {
           id: existing.id,
@@ -181,8 +190,7 @@ export async function upsertCompletedShopifyPakketOrder(
           order_id: shopifyOrderId,
           order_nummer: mapped.order_nummer,
           email: mapped.email,
-          moneybird_invoice_id:
-            moneybirdInvoiceId || String(existing.moneybird_invoice_id ?? "").trim() || null,
+          moneybird_invoice_id: invoiceIdForAttach,
           link_factuur: existing.link_factuur ?? null,
           afgerond_at: String(existing.afgerond_at ?? handledAt),
           mp_tags: mapped.mp_tags,
@@ -257,7 +265,7 @@ export async function upsertCompletedShopifyPakketOrder(
   const id = String(inserted?.id ?? "");
   if (!id) return null;
 
-  if (options?.attachFactuur !== false) {
+  if (options?.attachFactuur !== false && moneybirdInvoiceId) {
     try {
       await attachMoneybirdFactuurForOrder(supabase, {
         id,

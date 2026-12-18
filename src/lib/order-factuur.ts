@@ -52,7 +52,7 @@ async function resolveMoneybirdInvoiceForOrder(
   const shopifyOrderId = String(order.order_id ?? "").trim();
   const source = String(order.source ?? "").trim().toLowerCase();
   if (source === "shopify" && shopifyOrderId) {
-    return findShopifyMainInvoice(shopifyOrderId, supabase);
+    return findShopifyMainInvoice(shopifyOrderId, supabase, { cheap: true });
   }
 
   return null;
@@ -103,11 +103,12 @@ export async function attachMoneybirdFactuurForOrder(
     return { link: null, invoiceId: null, skipped: "mp_order" };
   }
 
-  // null = nog niet gecheckt; '' = gecheckt, geen factuur; url = PDF gekoppeld.
-  if (order.link_factuur != null && !options?.force) {
-    const existingLink = String(order.link_factuur).trim();
+  // url = PDF gekoppeld. ''/null = nog (opnieuw) proberen — '' blokkeerde
+  // vroeger retries nadat een 429-zoekactie als "geen factuur" werd gemarkeerd.
+  const existingLink = String(order.link_factuur ?? "").trim();
+  if (existingLink && !options?.force) {
     return {
-      link: existingLink || null,
+      link: existingLink,
       invoiceId: String(order.moneybird_invoice_id ?? "").trim() || null,
       skipped: "already_attached",
     };
@@ -116,13 +117,7 @@ export async function attachMoneybirdFactuurForOrder(
   const invoice = await resolveMoneybirdInvoiceForOrder(supabase, order);
   const invoiceId = String(invoice?.id ?? "").trim();
   if (!invoiceId) {
-    const { error: markErr } = await supabase
-      .from("orders")
-      .update({ link_factuur: "" })
-      .eq("id", order.id);
-    if (markErr && !/link_factuur/i.test(markErr.message)) {
-      console.warn("[order-factuur] mark no_invoice:", markErr.message);
-    }
+    // Geen permanente ''-markering: late create/cron moet nog kunnen koppelen.
     return { link: null, invoiceId: null, skipped: "no_invoice" };
   }
 
@@ -212,6 +207,7 @@ export async function backfillBezorgdeOrderFacturen(
   }
 
   // Eerst orders met bekende Moneybird-id (minder API-calls), daarna de rest.
+  // link_factuur null of '' = nog geen PDF ('' was vroeger "geen factuur gevonden").
   const base = () =>
     supabase
       .from("orders")
@@ -222,7 +218,7 @@ export async function backfillBezorgdeOrderFacturen(
       .eq("status", "bezorgd")
       .in("source", ["shopify", "reparatie"])
       .gte("afgerond_at", FACTUUR_BACKFILL_SINCE_ISO)
-      .is("link_factuur", null)
+      .or("link_factuur.is.null,link_factuur.eq.")
       .order("afgerond_at", { ascending: false, nullsFirst: false });
 
   let { data: rows, error } = await base()

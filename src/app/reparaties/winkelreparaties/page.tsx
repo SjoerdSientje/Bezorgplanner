@@ -269,13 +269,11 @@ function ModalShell({
       role="dialog"
       aria-modal="true"
       aria-label={label}
-      onClick={onClose}
     >
       <div
         className={`max-h-[90vh] w-full overflow-y-auto rounded-2xl bg-white p-5 shadow-xl ${
           wide ? "max-w-3xl" : "max-w-lg"
         }`}
-        onClick={(e) => e.stopPropagation()}
       >
         <div className="mb-4 flex items-start justify-between gap-3">
           <div>

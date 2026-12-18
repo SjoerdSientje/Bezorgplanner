@@ -39,6 +39,7 @@ import {
 } from "@/lib/inventory-reservations";
 import {
   isMoneybirdConfigured,
+  isMoneybirdRateLimitError,
   removeMoneybirdProductForShopifyId,
   syncSalesInvoiceFromShopifyOrder,
   creditSalesInvoiceForShopifyOrderFullRefund,
@@ -139,6 +140,7 @@ async function handleProductWebhook(
   );
 
   let moneybird: Record<string, unknown> = { skipped: true };
+  let moneybirdRateLimited = false;
   if (isMoneybirdConfigured()) {
     try {
       moneybird = await upsertMoneybirdProductFromShopify(product);
@@ -161,7 +163,25 @@ async function handleProductWebhook(
       moneybird = {
         error: mbErr instanceof Error ? mbErr.message : "moneybird sync failed",
       };
+      if (isMoneybirdRateLimitError(mbErr)) moneybirdRateLimited = true;
     }
+  }
+
+  // Inventory is al bijgewerkt; 503 zodat Shopify product-webhook opnieuw probeert
+  // (anders blijft Moneybird-catalogus structureel achter na 429).
+  if (moneybirdRateLimited) {
+    return NextResponse.json(
+      {
+        ok: false,
+        retry: true,
+        reason: "moneybird_rate_limited",
+        topic,
+        ...result,
+        ownerEmail,
+        moneybird,
+      },
+      { status: 503 }
+    );
   }
 
   return NextResponse.json({ ok: true, topic, ...result, ownerEmail, moneybird });
@@ -490,7 +510,10 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ ok: true, skipped: "unhandled_topic", topic }, { status: 200 });
     }
 
-    // Moneybird eerst (conceptfactuur snel zichtbaar), daarna voorraad parallel-ongeacht.
+    // Moneybird eerst (conceptfactuur snel zichtbaar), daarna voorraad/ritjes.
+    // Bij 429: rest van de webhook wél afronden, daarna 503 zodat Shopify opnieuw
+    // probeert (eerder slikten we de error → 200 → geen concept tot een update).
+    let moneybirdNeedsRetry = false;
     if (isMoneybirdConfigured()) {
       try {
         let previousSnapshot: ShopifyLineSnapshot[] | null = null;
@@ -521,6 +544,9 @@ export async function POST(request: NextRequest) {
         });
       } catch (mbErr) {
         console.error("[webhooks/shopify] moneybird invoice:", mbErr);
+        if (isMoneybirdRateLimitError(mbErr)) {
+          moneybirdNeedsRetry = true;
+        }
       }
     } else {
       console.warn(
@@ -817,6 +843,19 @@ export async function POST(request: NextRequest) {
 
       const insertedId = await insertRitjesRow(supabase, insertRow);
       if (insertedId) insertedOrUpdatedIds.push(insertedId);
+    }
+
+    if (moneybirdNeedsRetry) {
+      return NextResponse.json(
+        {
+          ok: false,
+          retry: true,
+          reason: "moneybird_rate_limited",
+          topic,
+          ids: insertedOrUpdatedIds,
+        },
+        { status: 503 }
+      );
     }
 
     return NextResponse.json(

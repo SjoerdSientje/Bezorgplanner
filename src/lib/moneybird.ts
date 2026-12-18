@@ -72,6 +72,11 @@ function sleepMs(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+export function isMoneybirdRateLimitError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err ?? "");
+  return msg.includes("429") || /retry later/i.test(msg);
+}
+
 /**
  * Parse Retry-After → ms.
  * Cap bewust laag: Shopify-webhooks mogen niet minutenlang op MB wachten
@@ -82,22 +87,27 @@ function retryAfterMs(res: Response, attempt: number): number {
   if (raw) {
     const asSec = Number(raw);
     if (Number.isFinite(asSec) && asSec >= 0) {
-      return Math.min(8_000, Math.max(400, asSec * 1000));
+      return Math.min(12_000, Math.max(500, asSec * 1000));
     }
     const asDate = Date.parse(raw);
     if (Number.isFinite(asDate)) {
-      return Math.min(8_000, Math.max(400, asDate - Date.now()));
+      return Math.min(12_000, Math.max(500, asDate - Date.now()));
     }
   }
-  // Exponentieel: ~0.8s, 1.6s, 3.2s… max 8s.
-  const base = Math.min(8_000, 800 * 2 ** Math.max(0, attempt - 1));
-  return base + Math.floor(Math.random() * 200);
+  // Exponentieel: ~1s, 2s, 4s, 8s… max 12s.
+  const base = Math.min(12_000, 1000 * 2 ** Math.max(0, attempt - 1));
+  return base + Math.floor(Math.random() * 250);
 }
 
+/** Minimale spacing tussen MB-calls binnen één isolate (burst → 429). */
+const MB_MIN_GAP_MS = 150;
+let mbQueue: Promise<unknown> = Promise.resolve();
+let mbLastStartedAt = 0;
+
 /**
- * Moneybird API-call met korte retry bij 429 / 503.
+ * Moneybird API-call met korte retry bij 429 / 503 + lichte in-process throttle.
  * Zonder dit sneuvelen Shopify-webhooks stil (catch) → geen conceptfactuur.
- * Bij aanhoudende rate-limit pakt `/api/cron/moneybird-missing-invoices` het op.
+ * Bij aanhoudende rate-limit: Shopify 503-retry + `/api/cron/moneybird-missing-invoices`.
  */
 async function moneybirdFetch<T>(
   path: string,
@@ -105,61 +115,78 @@ async function moneybirdFetch<T>(
   opts?: { maxAttempts?: number }
 ): Promise<T> {
   const url = `${MONEYBIRD_API_BASE}/${adminId()}${path}`;
-  const maxAttempts = Math.min(6, Math.max(1, opts?.maxAttempts ?? 3));
-  let lastErr: Error | null = null;
+  const maxAttempts = Math.min(6, Math.max(1, opts?.maxAttempts ?? 4));
 
-  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
-    const res = await fetch(url, {
-      ...init,
-      headers: {
-        Authorization: `Bearer ${apiToken()}`,
-        "Content-Type": "application/json",
-        Accept: "application/json",
-        ...(init?.headers ?? {}),
-      },
-      cache: "no-store",
-    });
-    const text = await res.text();
-    let body: unknown = null;
-    if (text) {
-      try {
-        body = JSON.parse(text);
-      } catch {
-        body = text;
+  const run = async (): Promise<T> => {
+    const gap = Math.max(0, MB_MIN_GAP_MS - (Date.now() - mbLastStartedAt));
+    if (gap > 0) await sleepMs(gap);
+    mbLastStartedAt = Date.now();
+
+    let lastErr: Error | null = null;
+
+    for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+      const res = await fetch(url, {
+        ...init,
+        headers: {
+          Authorization: `Bearer ${apiToken()}`,
+          "Content-Type": "application/json",
+          Accept: "application/json",
+          ...(init?.headers ?? {}),
+        },
+        cache: "no-store",
+      });
+      const text = await res.text();
+      let body: unknown = null;
+      if (text) {
+        try {
+          body = JSON.parse(text);
+        } catch {
+          body = text;
+        }
       }
+
+      if (res.status === 429 || res.status === 503) {
+        const detail =
+          typeof body === "object" && body != null
+            ? JSON.stringify(body)
+            : String(body ?? res.statusText);
+        lastErr = new Error(`Moneybird ${res.status}: ${detail}`);
+        if (attempt >= maxAttempts) break;
+        const wait = retryAfterMs(res, attempt);
+        console.warn(
+          `[moneybird] ${res.status} — retry ${attempt}/${maxAttempts} over ${wait}ms`,
+          path.split("?")[0]
+        );
+        await sleepMs(wait);
+        mbLastStartedAt = Date.now();
+        continue;
+      }
+
+      if (!res.ok) {
+        const detail =
+          typeof body === "object" && body != null
+            ? JSON.stringify(body)
+            : String(body ?? res.statusText);
+        throw new Error(`Moneybird ${res.status}: ${detail}`);
+      }
+      // DELETE e.d. kunnen 204 zonder body teruggeven.
+      if (body == null && (res.status === 204 || res.status === 200)) {
+        return undefined as T;
+      }
+      return body as T;
     }
 
-    if (res.status === 429 || res.status === 503) {
-      const detail =
-        typeof body === "object" && body != null
-          ? JSON.stringify(body)
-          : String(body ?? res.statusText);
-      lastErr = new Error(`Moneybird ${res.status}: ${detail}`);
-      if (attempt >= maxAttempts) break;
-      const wait = retryAfterMs(res, attempt);
-      console.warn(
-        `[moneybird] ${res.status} — retry ${attempt}/${maxAttempts} over ${wait}ms`,
-        path.split("?")[0]
-      );
-      await sleepMs(wait);
-      continue;
-    }
+    throw lastErr ?? new Error("Moneybird request mislukt na retries.");
+  };
 
-    if (!res.ok) {
-      const detail =
-        typeof body === "object" && body != null
-          ? JSON.stringify(body)
-          : String(body ?? res.statusText);
-      throw new Error(`Moneybird ${res.status}: ${detail}`);
-    }
-    // DELETE e.d. kunnen 204 zonder body teruggeven.
-    if (body == null && (res.status === 204 || res.status === 200)) {
-      return undefined as T;
-    }
-    return body as T;
-  }
-
-  throw lastErr ?? new Error("Moneybird request mislukt na retries.");
+  // Serialiseer binnen deze isolate: parallelle create/update-webhooks delen anders
+  // dezelfde MB-quota en 429'en elkaar kapot vóór de POST.
+  const queued = mbQueue.then(run, run);
+  mbQueue = queued.then(
+    () => undefined,
+    () => undefined
+  );
+  return queued;
 }
 
 export type MoneybirdContact = {
@@ -360,10 +387,18 @@ function preferMainSalesInvoice(
  */
 export async function findShopifyMainInvoice(
   shopifyOrderId: string,
-  supabase?: SupabaseClient | null
+  supabase?: SupabaseClient | null,
+  opts?: {
+    /**
+     * Goedkoop pad voor create: lock + shopify:{id} (+ Klarna/PAY kenmerk).
+     * Géén draft-ordernummer-scan (die kan 100+ MB-calls doen en 429'en vóór POST).
+     */
+    cheap?: boolean;
+  }
 ): Promise<MoneybirdSalesInvoice | null> {
   const orderId = String(shopifyOrderId ?? "").trim();
   if (!orderId) return null;
+  const cheap = Boolean(opts?.cheap);
 
   const sb =
     supabase ??
@@ -376,15 +411,27 @@ export async function findShopifyMainInvoice(
       .maybeSingle();
     const storedId = String(lockRow?.moneybird_invoice_id ?? "").trim();
     if (storedId) {
-      const byId = await fetchSalesInvoiceById(storedId);
-      // Lock wijst naar hoofdfactuur; negeer als hij per ongeluk een credit is.
-      if (byId && !looksLikeCreditOrCorrectionInvoice(byId)) return byId;
-      if (byId) {
-        console.warn(
-          "[moneybird] lock invoice lijkt credit/correctie — zoek door",
-          orderId,
-          storedId
-        );
+      try {
+        const byId = await fetchSalesInvoiceById(storedId);
+        // Lock wijst naar hoofdfactuur; negeer als hij per ongeluk een credit is.
+        if (byId && !looksLikeCreditOrCorrectionInvoice(byId)) return byId;
+        if (byId) {
+          console.warn(
+            "[moneybird] lock invoice lijkt credit/correctie — zoek door",
+            orderId,
+            storedId
+          );
+        }
+      } catch (err) {
+        if (isMoneybirdRateLimitError(err)) {
+          console.warn(
+            "[moneybird] lock-invoice fetch 429 — skip verdere zoektocht",
+            orderId,
+            storedId
+          );
+          return null;
+        }
+        throw err;
       }
     }
   }
@@ -404,6 +451,10 @@ export async function findShopifyMainInvoice(
     }
   } catch {
     // ignore — fallback hieronder
+  }
+
+  if (cheap) {
+    return classic?.id ? classic : null;
   }
 
   const byOrderNummer = await findDraftInvoiceByShopifyOrderNummer(orderId, sb);
@@ -524,10 +575,11 @@ async function findShopifyMainInvoiceWithRetry(
   shopifyOrderId: string,
   supabase: SupabaseClient | null | undefined,
   attempts = 3,
-  delayMs = 250
+  delayMs = 250,
+  opts?: { cheap?: boolean }
 ): Promise<MoneybirdSalesInvoice | null> {
   for (let i = 0; i < attempts; i++) {
-    const found = await findShopifyMainInvoice(shopifyOrderId, supabase);
+    const found = await findShopifyMainInvoice(shopifyOrderId, supabase, opts);
     if (found) return found;
     if (i < attempts - 1) {
       await new Promise((resolve) => setTimeout(resolve, delayMs));
@@ -686,7 +738,18 @@ async function findSalesInvoiceByReference(
     );
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
-    if (!msg.includes("Moneybird 404")) throw err;
+    if (msg.includes("Moneybird 404")) {
+      // niet gevonden → lijst-fallback hieronder
+    } else if (isMoneybirdRateLimitError(err)) {
+      // 429 mag create/update niet blokkeren: behandel als "niet gevonden".
+      console.warn(
+        "[moneybird] find_by_reference 429 — skip (geen harde fail)",
+        reference
+      );
+      return null;
+    } else {
+      throw err;
+    }
   }
 
   // Alleen bij kenmerken die kunnen botsen (hoofd `shopify:{id}` of payment-id)
@@ -717,7 +780,15 @@ async function findSalesInvoiceByReference(
     return fromEndpoint ?? list[0] ?? null;
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
-    if (msg.includes("Moneybird 404")) return fromEndpoint;
+    if (msg.includes("Moneybird 404") || isMoneybirdRateLimitError(err)) {
+      if (isMoneybirdRateLimitError(err)) {
+        console.warn(
+          "[moneybird] reference-lijst 429 — skip (geen harde fail)",
+          reference
+        );
+      }
+      return fromEndpoint;
+    }
     if (fromEndpoint) return fromEndpoint;
     throw err;
   }
@@ -2398,7 +2469,10 @@ async function syncSalesInvoiceOnShopifyOrderUpdate(
 
   const payments = shopifyOrderPaymentAmounts(order);
   const shopifyUnpaid = payments.alBetaald < 0.01;
-  const existing = await findShopifyMainInvoice(shopifyOrderId, supabase);
+  // Cheap: geen ordernummer-scan (429 vóór create-alsnog bij missende factuur).
+  const existing = await findShopifyMainInvoice(shopifyOrderId, supabase, {
+    cheap: true,
+  });
   let main = existing?.id
     ? ((await fetchSalesInvoiceById(existing.id)) ?? existing)
     : null;
@@ -3505,7 +3579,8 @@ export async function createSalesInvoiceFromShopifyOrder(
       shopifyOrderId,
       supabase,
       3,
-      250
+      250,
+      { cheap: true }
     );
     if (existing) {
       console.info(
@@ -3525,8 +3600,12 @@ export async function createSalesInvoiceFromShopifyOrder(
 
     const storedId = String(lockRow?.moneybird_invoice_id ?? "").trim();
     if (storedId) {
-      const byId = await fetchSalesInvoiceById(storedId);
-      if (byId) return byId;
+      try {
+        const byId = await fetchSalesInvoiceById(storedId);
+        if (byId) return byId;
+      } catch (err) {
+        if (!isMoneybirdRateLimitError(err)) throw err;
+      }
       // Lock wijst al naar een factuur-id: NOOIT releasen/reclaimen.
       // Tijdelijke Moneybird-fetchfouten veroorzaakten anders een 2e hoofdfactuur
       // met hetzelfde Klarna/PAY-kenmerk (zie o.a. #6571 Heupner).
@@ -3549,7 +3628,8 @@ export async function createSalesInvoiceFromShopifyOrder(
         shopifyOrderId,
         supabase,
         10,
-        500
+        500,
+        { cheap: true }
       );
       if (waited) return waited;
       console.warn(
@@ -3569,7 +3649,9 @@ export async function createSalesInvoiceFromShopifyOrder(
     await releaseMoneybirdShopifyInvoiceLock(supabase, shopifyOrderId);
     lock = await acquireMoneybirdShopifyInvoiceLock(supabase, shopifyOrderId);
     if (lock === "existing") {
-      const again = await findShopifyMainInvoice(shopifyOrderId, supabase);
+      const again = await findShopifyMainInvoice(shopifyOrderId, supabase, {
+        cheap: true,
+      });
       if (again) return again;
       console.warn(
         "[moneybird] lock opnieuw bezet zonder factuur — skip create",
@@ -3581,22 +3663,31 @@ export async function createSalesInvoiceFromShopifyOrder(
 
   let created: MoneybirdSalesInvoice | null = null;
   try {
-    const existing = await findShopifyMainInvoice(shopifyOrderId, supabase);
-    if (existing) {
-      console.info(
-        "[moneybird] factuur bestaat al voor",
-        existing.reference ?? reference,
-        "— skip create",
-        existing.id
-      );
-      created = existing;
-      return existing;
+    // Alleen goedkoop zoeken (lock / shopify:{id} / Klarna-kenmerk).
+    // Nooit de draft-ordernummer-scan hier: die burned 100+ MB-calls en 429't
+    // structureel vóór de POST (orders/create → geen concept, zie #6766).
+    if (lock !== "acquired") {
+      const existing = await findShopifyMainInvoice(shopifyOrderId, supabase, {
+        cheap: true,
+      });
+      if (existing) {
+        console.info(
+          "[moneybird] factuur bestaat al voor",
+          existing.reference ?? reference,
+          "— skip create",
+          existing.id
+        );
+        created = existing;
+        return existing;
+      }
     }
 
     // Lock unavailable: korte pause + hercheck (voorkomt dubbele POST bij parallelle webhooks).
     if (lock === "unavailable") {
       await new Promise((r) => setTimeout(r, 750));
-      const again = await findShopifyMainInvoice(shopifyOrderId, supabase);
+      const again = await findShopifyMainInvoice(shopifyOrderId, supabase, {
+        cheap: true,
+      });
       if (again) {
         console.info(
           "[moneybird] na lock-unavailable hercheck — factuur bestaat",
@@ -4163,11 +4254,6 @@ async function syncBezorgplannerPaymentFieldsFromShopifyOrder(
   return updated;
 }
 
-function isMoneybirdRateLimitError(err: unknown): boolean {
-  const msg = err instanceof Error ? err.message : String(err ?? "");
-  return msg.includes("429") || /retry later/i.test(msg);
-}
-
 /**
  * Onbetaalde Shopify-orders in BP waarvan de Moneybird-hoofdfactuur al `paid` is:
  * Shopify markAsPaid → BP krijgt betaling uit Shopify.
@@ -4400,6 +4486,22 @@ export async function backfillMissingShopifyDraftInvoices(
         createdOrders.push(
           String(row.order_nummer ?? shopifyOrder.name ?? shopifyOrderId)
         );
+        // Zet invoice-id ook op BP-orders (pakketjes/geschiedenis) zodat attach
+        // geen dure MB-zoekactie meer nodig heeft.
+        try {
+          await supabase
+            .from("orders")
+            .update({ moneybird_invoice_id: String(inv.id) })
+            .eq("source", "shopify")
+            .eq("order_id", shopifyOrderId)
+            .is("moneybird_invoice_id", null);
+        } catch (linkErr) {
+          console.warn(
+            "[moneybird] naloop order.moneybird_invoice_id zetten mislukt",
+            shopifyOrderId,
+            linkErr instanceof Error ? linkErr.message : linkErr
+          );
+        }
         console.info(
           "[moneybird] naloop concept aangemaakt",
           row.order_nummer ?? shopifyOrderId,
@@ -4445,6 +4547,195 @@ export async function backfillMissingShopifyDraftInvoices(
     createdOrders,
     errorOrders,
   };
+}
+
+/**
+ * Koppel ontbrekende moneybird_invoice_id op Shopify-orders via lock / cheap find.
+ * Geen draft-scan; stopt bij 429.
+ */
+export async function linkMissingShopifyInvoiceIdsOnOrders(
+  supabase: SupabaseClient,
+  opts?: { lookbackHours?: number; limit?: number; delayMs?: number }
+): Promise<{ checked: number; linked: number; errors: number; aborted429: boolean }> {
+  if (!isMoneybirdConfigured()) {
+    return { checked: 0, linked: 0, errors: 0, aborted429: false };
+  }
+
+  const lookbackHours = Math.min(Math.max(opts?.lookbackHours ?? 72, 1), 24 * 14);
+  const limit = Math.min(Math.max(opts?.limit ?? 25, 1), 80);
+  const delayMs = Math.min(Math.max(opts?.delayMs ?? 400, 0), 5_000);
+  const sinceIso = new Date(
+    Date.now() - lookbackHours * 60 * 60 * 1000
+  ).toISOString();
+
+  const { data: rows, error } = await supabase
+    .from("orders")
+    .select("id, order_id, order_nummer")
+    .eq("source", "shopify")
+    .is("moneybird_invoice_id", null)
+    .not("order_id", "is", null)
+    .gte("created_at", sinceIso)
+    .order("created_at", { ascending: false })
+    .limit(limit);
+
+  if (error) throw new Error(error.message);
+
+  let checked = 0;
+  let linked = 0;
+  let errors = 0;
+  let aborted429 = false;
+  const seen = new Set<string>();
+
+  for (const row of rows ?? []) {
+    const shopifyOrderId = String(row.order_id ?? "").trim();
+    if (!shopifyOrderId || seen.has(shopifyOrderId)) continue;
+    seen.add(shopifyOrderId);
+    checked += 1;
+    try {
+      const inv = await findShopifyMainInvoice(shopifyOrderId, supabase, {
+        cheap: true,
+      });
+      const invoiceId = String(inv?.id ?? "").trim();
+      if (!invoiceId) {
+        if (delayMs > 0) await sleepMs(delayMs);
+        continue;
+      }
+      await supabase
+        .from("orders")
+        .update({ moneybird_invoice_id: invoiceId })
+        .eq("source", "shopify")
+        .eq("order_id", shopifyOrderId)
+        .is("moneybird_invoice_id", null);
+      // Lock herstellen als die leeg was.
+      await supabase.from("moneybird_shopify_invoice_locks").upsert(
+        {
+          shopify_order_id: shopifyOrderId,
+          moneybird_invoice_id: invoiceId,
+        },
+        { onConflict: "shopify_order_id" }
+      );
+      linked += 1;
+      if (delayMs > 0) await sleepMs(delayMs);
+    } catch (err) {
+      errors += 1;
+      console.warn(
+        "[moneybird] invoice-id link mislukt",
+        row.order_nummer ?? shopifyOrderId,
+        err instanceof Error ? err.message : err
+      );
+      if (isMoneybirdRateLimitError(err)) {
+        aborted429 = true;
+        break;
+      }
+    }
+  }
+
+  return { checked, linked, errors, aborted429 };
+}
+
+/**
+ * Naloop: voorraadregels zonder Moneybird-product → product upsert + koppeling.
+ * Dekt gemiste products/create|update door MB 429.
+ */
+export async function backfillMissingMoneybirdProductsForInventory(
+  supabase: SupabaseClient,
+  ownerEmail: string,
+  opts?: { limit?: number; delayMs?: number }
+): Promise<{
+  checked: number;
+  created: number;
+  updated: number;
+  linked: number;
+  errors: number;
+  aborted429: boolean;
+}> {
+  if (!isMoneybirdConfigured()) {
+    return {
+      checked: 0,
+      created: 0,
+      updated: 0,
+      linked: 0,
+      errors: 0,
+      aborted429: false,
+    };
+  }
+
+  const limit = Math.min(Math.max(opts?.limit ?? 15, 1), 40);
+  const delayMs = Math.min(Math.max(opts?.delayMs ?? 600, 0), 5_000);
+
+  const { data: rows } = await supabase
+    .from("inventory_products")
+    .select("shopify_product_id, moneybird_product_ids")
+    .eq("owner_email", ownerEmail)
+    .not("shopify_product_id", "is", null)
+    .order("updated_at", { ascending: false })
+    .limit(200);
+
+  const missingIds: number[] = [];
+  const seen = new Set<number>();
+  for (const row of rows ?? []) {
+    const ids = Array.isArray(row.moneybird_product_ids)
+      ? row.moneybird_product_ids
+      : [];
+    if (ids.length > 0) continue;
+    const pid = Number(row.shopify_product_id);
+    if (!Number.isFinite(pid) || pid <= 0 || seen.has(pid)) continue;
+    seen.add(pid);
+    missingIds.push(pid);
+    if (missingIds.length >= limit) break;
+  }
+
+  let checked = 0;
+  let created = 0;
+  let updated = 0;
+  let linked = 0;
+  let errors = 0;
+  let aborted429 = false;
+
+  const { fetchShopifyProductById } = await import("@/lib/shopify-admin");
+  const { attachMoneybirdProductIdToInventory } = await import("@/lib/inventory");
+
+  for (const shopifyProductId of missingIds) {
+    checked += 1;
+    try {
+      const product = await fetchShopifyProductById(shopifyProductId);
+      if (!product) continue;
+      const result = await upsertMoneybirdProductFromShopify(product);
+      if (result.action === "created") created += 1;
+      if (result.action === "updated") updated += 1;
+      if (
+        result.productId &&
+        result.action !== "removed" &&
+        result.action !== "skipped"
+      ) {
+        linked += await attachMoneybirdProductIdToInventory(
+          supabase,
+          ownerEmail,
+          {
+            moneybirdProductId: result.productId,
+            shopifyProductId,
+            shopifyVariantIds: (product.variants ?? [])
+              .map((v) => Number(v.id))
+              .filter((id) => Number.isFinite(id) && id > 0),
+          }
+        );
+      }
+      if (delayMs > 0) await sleepMs(delayMs);
+    } catch (err) {
+      errors += 1;
+      console.warn(
+        "[moneybird] product-naloop mislukt",
+        shopifyProductId,
+        err instanceof Error ? err.message : err
+      );
+      if (isMoneybirdRateLimitError(err)) {
+        aborted429 = true;
+        break;
+      }
+    }
+  }
+
+  return { checked, created, updated, linked, errors, aborted429 };
 }
 
 /**
