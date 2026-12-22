@@ -104,14 +104,9 @@ type WinkelOrder = {
   updated_at?: string | null;
 };
 
-type WinkelafhaalRecent = {
-  id: string;
-  order_nummer: string | null;
-  naam: string | null;
-  producten: string | null;
-  moneybird_estimate_number: string | null;
+type WinkelafhaalRecent = WinkelOrder & {
+  moneybird_estimate_number?: string | null;
   moneybird_invoice_id?: string | null;
-  bestelling_totaal_prijs: number | string | null;
   reparatie_betaalwijze?: string | null;
 };
 
@@ -530,10 +525,13 @@ function GegevensDialog({
   order,
   onClose,
   onSave,
+  showAchtergrond = false,
 }: {
   order: WinkelOrder;
   onClose: () => void;
   onSave: (fields: Record<string, unknown>) => Promise<void>;
+  /** Bij al vervolgde winkelafhaal: achtergrondverhaal in dezelfde popup. */
+  showAchtergrond?: boolean;
 }) {
   const [naam, setNaam] = useState(order.naam ?? "");
   const [email, setEmail] = useState(order.email ?? "");
@@ -548,6 +546,9 @@ function GegevensDialog({
   );
   const [verzekering, setVerzekering] = useState<VerzekeringValues>(() =>
     verzekeringFromOrder(order)
+  );
+  const [achtergrondverhaal, setAchtergrondverhaal] = useState(
+    String(order.achtergrondverhaal ?? "")
   );
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -579,6 +580,9 @@ function GegevensDialog({
         klant_heeft_garantie: garantieStatus,
         garantie_niet_reden:
           garantieStatus === "nee" ? garantieNietReden.trim() || null : null,
+        ...(showAchtergrond
+          ? { achtergrondverhaal: achtergrondverhaal.trim() || null }
+          : {}),
         ...verzekeringToPatch(verzekering, totaal),
       });
       onClose();
@@ -653,6 +657,19 @@ function GegevensDialog({
             </p>
           ) : null}
         </div>
+        {showAchtergrond ? (
+          <label className="block text-sm">
+            <span className="font-medium text-koopje-black">
+              Achtergrondverhaal
+            </span>
+            <textarea
+              rows={8}
+              value={achtergrondverhaal}
+              onChange={(e) => setAchtergrondverhaal(e.target.value)}
+              className="mt-1 w-full rounded-xl border border-stone-200 px-3 py-2 text-sm outline-none focus:border-koopje-orange focus:ring-2 focus:ring-koopje-orange/20"
+            />
+          </label>
+        ) : null}
         <div className="rounded-xl border border-koopje-black/10 bg-white p-3">
           <GarantieStatusOnly
             status={garantieStatus}
@@ -2001,6 +2018,9 @@ function WinkelreparatiesPage() {
       setGegevensOrder((prev) =>
         prev && prev.id === id ? { ...prev, ...next } : prev
       );
+      setRecent((prev) =>
+        prev.map((o) => (o.id === id ? { ...o, ...next } : o))
+      );
     }
   }
 
@@ -2400,6 +2420,13 @@ function WinkelreparatiesPage() {
                     <div className="flex shrink-0 flex-wrap gap-2">
                       <button
                         type="button"
+                        onClick={() => setGegevensOrder(o)}
+                        className="rounded-lg border border-stone-300 bg-white px-3 py-1.5 text-sm text-koopje-black hover:border-koopje-orange"
+                      >
+                        Gegevens
+                      </button>
+                      <button
+                        type="button"
                         disabled={busyId === o.id}
                         onClick={() => void afrondenCashWinkelafhaal(o.id)}
                         className="rounded-lg border border-koopje-black/20 bg-white px-3 py-1.5 text-sm text-koopje-black hover:border-koopje-orange disabled:opacity-60"
@@ -2470,6 +2497,10 @@ function WinkelreparatiesPage() {
         <GegevensDialog
           key={gegevensOrder.id}
           order={gegevensOrder}
+          showAchtergrond={
+            String(gegevensOrder.ophalen_afgehandeld_via ?? "") ===
+            "winkelafhaal"
+          }
           onClose={() => setGegevensOrder(null)}
           onSave={(fields) => patchWinkel(gegevensOrder.id, fields)}
         />

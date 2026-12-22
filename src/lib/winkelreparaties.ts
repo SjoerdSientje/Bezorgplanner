@@ -72,6 +72,28 @@ export function isOpenWinkelreparatie(order: Pick<Order, "type" | "status" | "op
   return false;
 }
 
+/** Open winkelafhaal: al vervolgd, nog niet cash-afgerond of gefactureerd. */
+export function isOpenWinkelafhaalOrder(
+  order: Pick<
+    Order,
+    | "type"
+    | "status"
+    | "ophalen_afgehandeld_via"
+    | "afgerond_at"
+    | "moneybird_estimate_id"
+    | "moneybird_invoice_id"
+  >
+): boolean {
+  const type = String(order.type ?? "");
+  if (type !== "reparatie_ophalen" && type !== "reparatie_winkel") return false;
+  if (String(order.status ?? "") !== "bezorgd") return false;
+  if (String(order.ophalen_afgehandeld_via ?? "") !== "winkelafhaal") return false;
+  if (order.afgerond_at == null) return true;
+  const hasEstimate = Boolean(String(order.moneybird_estimate_id ?? "").trim());
+  const hasInvoice = Boolean(String(order.moneybird_invoice_id ?? "").trim());
+  return hasEstimate && !hasInvoice;
+}
+
 export function opgehaaldJaNee(
   order: Pick<Order, "type">
 ): "ja" | "nee" {

@@ -1056,9 +1056,7 @@ export async function listRecenteWinkelafhaal(
 ) {
   const { data, error } = await supabase
     .from("orders")
-    .select(
-      "id, order_nummer, naam, email, telefoon_nummer, producten, model, afgerond_at, moneybird_estimate_id, moneybird_estimate_number, moneybird_invoice_id, bestelling_totaal_prijs, volledig_adres, type, eigen_risico_pct, reparatie_betaalwijze, link_factuur, updated_at"
-    )
+    .select("*")
     .eq("owner_email", ownerEmail)
     .eq("source", "reparatie")
     .in("type", ["reparatie_ophalen", "reparatie_winkel"])
@@ -1421,7 +1419,8 @@ export async function afrondenCashWinkelafhaal(
   const { data: updated, error } = await supabase
     .from("orders")
     .update({
-      ophalen_afgehandeld_via: "contant",
+      // Blijft winkelafhaal: cash is de betaalwijze, niet een ander vervolg.
+      ophalen_afgehandeld_via: "winkelafhaal",
       reparatie_betaalwijze: "contant",
       betaald: true,
       te_betalen: 0,

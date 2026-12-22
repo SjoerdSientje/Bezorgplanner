@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { requireAccountEmail } from "@/lib/account";
 import { createServerSupabaseClient } from "@/lib/supabase";
 import {
+  isOpenWinkelafhaalOrder,
   isOpenWinkelreparatie,
   parseTerugbrengenIntentie,
   parseWinkelStatus,
@@ -28,7 +29,7 @@ async function loadOpenOrder(
   if (error) throw new Error(error.message);
   if (!data) throw new Error("Order niet gevonden.");
   const order = data as Order;
-  if (!isOpenWinkelreparatie(order)) {
+  if (!isOpenWinkelreparatie(order) && !isOpenWinkelafhaalOrder(order)) {
     throw new Error("Order staat niet (meer) op Winkelreparaties.");
   }
   return order;
